@@ -75,7 +75,7 @@ const quickRules: [RuleId, IconName, string][] = [
 
 export function renderPreferences(profile: UserProfile, groupPicker: string, multiple: boolean) {
   const alerts = [
-    ...profile.allergens.map(id => ({ id, kind: 'Allergie' })),
+    ...profile.allergens.map(id => ({ id, kind: profile.severeAllergens?.includes(id) ? 'Allergie grave' : 'Allergie' })),
     ...profile.intolerances.map(id => ({ id, kind: 'Intolérance' })),
   ];
   const otherRules = profile.rules.filter(rule => !quickRules.some(([id]) => id === rule));
@@ -103,7 +103,7 @@ export function renderPreferences(profile: UserProfile, groupPicker: string, mul
     <div class="pref-section">
       <h3>Allergies et intolérances</h3>
       <div class="allergy-list">
-        ${alerts.map(alert => `<button data-action="open-preferences" data-panel="${alert.kind === 'Allergie' ? 'allergies' : 'intolerances'}">${alert.kind} · ${html(EU_MAJOR_ALLERGENS.find(a => a.id === alert.id)?.label ?? alert.id)}</button>`).join('')}
+        ${alerts.map(alert => `<button data-action="open-preferences" data-panel="${alert.kind.startsWith('Allergie') ? 'allergies' : 'intolerances'}">${alert.kind} · ${html(EU_MAJOR_ALLERGENS.find(a => a.id === alert.id)?.label ?? alert.id)}</button>`).join('')}
         <button class="add-alert" data-action="open-preferences" data-panel="allergies">${icon('Plus',17)} Ajouter${alerts.length ? '' : ' une restriction'}</button>
       </div>
     </div>

@@ -1,4 +1,10 @@
 import './styles.css';
+import { renderNutrition, initNutrition, renderNutritionBadge, renderNutritionSummary, exportGoals, importGoals, renderProfileGoals } from './nutrition';
+import { clearGoal } from './engine/nutrition';
+import { renderAccount, initAccount } from './account';
+import { renderNearby, initNearby } from './nearby';
+import { renderCommunityCloud, renderCloudSend, mountCloudPreview, initCommunityCloud } from './communityCloud';
+import { showServerCard } from './serverCard';
 import { selectionControl, selectionPanel, subtotal } from './selection';
 import { examples } from './data/examples';
 import { renderReader, renderExamples, renderPreferences, type MenuInput } from './scanner';
@@ -7,7 +13,7 @@ import { downloadProfiles, importProfiles } from './engine/profileTransfer';
 import { EU_MAJOR_ALLERGENS } from './data/ingredients';
 import { DEFAULT_PROFILE, RULE_DESCRIPTIONS, RULE_LABELS, STRICTNESS_LABELS } from './data/rules';
 import { analyzeMenuForGroup, analyzeMenuItems, sortGroupRowsByRisk, sortResultsByRisk } from './engine/compatibility';
-import { takePhoto, showDialog, editPreferences, toggleDiet } from './dialogs';
+import { takePhoto, showDialog, editPreferences, toggleDiet, severeOptions } from './dialogs';
 import { fetchCommunityContributions, fetchLearnedDishes, fetchPublicDatabase, fetchRestaurants, isBackendConfigured, pingBackend, pushCommunityContribution, pushLearnedDish, pushRestaurantMemory, searchRestaurantsRemote, updateContributionStatus } from './engine/backendClient';
 import { buildQuestionSheet, downloadScanAsJson } from './engine/export';
 import { applyModerationPatch, buildModerationReviews, buildModerationSummary, buildPublicDatabaseExport, contributionIsImportable, contributionToLearnedDish, downloadPublicDatabaseExport, findContributionDuplicateClusters, isContributionShareable, makeContributionFromAnalysis, makeContributionFromLearnedDish, mergeContributionCluster, summarizeContribution } from './engine/community';
@@ -21,7 +27,7 @@ import { fileToImagePreview, readMenuImageAdvanced } from './engine/ocr';
 import { parseMenuText } from './engine/menuParser';
 import { autoCorrectOcrMenuText, buildOcrAdvancedReport, buildOcrZoneDraft, mergeZoneIntoMenuText, summarizeOcrReport } from './engine/advancedOcr';
 import { applyMenuTranslationToText, buildMenuTranslationReport, menuTranslationLanguageLabel, supportedMenuTranslationLanguages, type MenuTranslationLanguage, type MenuTranslationReport } from './engine/menuTranslation';
-import { registerServiceWorker } from './engine/pwa';
+import { registerServiceWorker, canOfferInstallation, offerInstallation } from './engine/pwa';
 import {
   clearAllLocalData,
   clearCommunityQueue,
@@ -146,12 +152,12 @@ let serverAnswers: ServerAnswerMap = {};
 let serverAssistantStatus = '';
 
 type AppView = 'scanner' | 'results' | 'restaurants' | 'community' | 'profile';
-type ProfileTab = 'identity' | 'diet' | 'allergies' | 'intolerances' | 'personal' | 'corrections' | 'history' | 'privacy';
+type ProfileTab = 'identity' | 'diet' | 'allergies' | 'intolerances' | 'personal' | 'corrections' | 'history' | 'privacy' | 'account' | 'nutrition';
 
 const APP_VIEWS: { id: AppView; glyph: IconName; label: string; title: string; description: string }[] = [
   { id: 'scanner', glyph: 'ScanLine', label: 'Scanner', title: 'Scanner un menu', description: 'Découvre les plats qui correspondent à ton profil alimentaire.' },
   { id: 'results', glyph: 'ClipboardList', label: 'Résultats', title: 'Résultats', description: 'Compare les plats et prépare tes questions pour le restaurant.' },
-  { id: 'restaurants', glyph: 'Store', label: 'Restaurants', title: 'Mes restaurants', description: 'Retrouve tes bonnes adresses et leurs plats connus.' },
+  { id: 'restaurants', glyph: 'Store', label: 'Restaurants', title: 'Mes restaurants', description: 'Retrouve tes adresses préférées ou trouve une table à proximité.' },
   { id: 'community', glyph: 'UsersRound', label: 'Communauté', title: 'Communauté', description: 'Partage tes corrections ou consulte les contributions vérifiées.' },
   { id: 'profile', glyph: 'UserRound', label: 'Profil', title: 'Mon profil alimentaire', description: 'Tes préférences sont enregistrées automatiquement sur cet appareil.' },
 ];
@@ -208,6 +214,7 @@ function render() {
     ${learningDraft ? renderLearningModal(learningDraft) : ''}
   `;
 
+  if (view === 'community') mountCloudPreview(app, render);
   const shouldFocusLearningModal = Boolean(learningDraft) && !learningModalWasOpen;
   learningModalWasOpen = Boolean(learningDraft);
   if (shouldFocusLearningModal) {
@@ -247,7 +254,14 @@ function renderActiveView(
   stats: ReturnType<typeof buildStats>,
 ): string {
   if (view === 'results') return renderResultsScreen(displayedResults, displayedGroupRows, stats);
-  if (view === 'restaurants') return `<div class="screen-stack">${renderRestaurantCockpit()}</div>`;
+  if (view === 'restaurants') {
+    const nearby = location.hash === '#/restaurants/nearby';
+    return `<nav class="section-tabs" aria-label="Restaurants">
+      <a href="#/restaurants" class="section-tab ${!nearby ? 'section-tab--active' : ''}" ${!nearby ? 'aria-current="page"' : ''}>${icon('Store')} Mes adresses</a>
+      <a href="#/restaurants/nearby" class="section-tab ${nearby ? 'section-tab--active' : ''}" ${nearby ? 'aria-current="page"' : ''}>${icon('Navigation')} Autour de moi</a>
+    </nav>
+    <div class="screen-stack">${nearby ? renderNearby({ restaurants: restaurantMemories, profiles: getEnabledProfiles(), history, learnedDishes, publicDishes: publicDbCache?.dishes }) : renderRestaurantCockpit()}</div>`;
+  }
   if (view === 'community') return renderCommunityScreen();
   if (view === 'profile') return renderProfileScreen(activeProfile);
   return renderScannerScreen(activeProfile);
@@ -272,6 +286,10 @@ function renderScannerScreen(activeProfile: UserProfile): string {
         </details>
       </section>` : ''}
     ${renderExamples(examplesExpanded, reading)}
+    <nav class="scan-links" aria-label="Préparer mon repas">
+      <a class="text-btn" href="#/restaurants/nearby">${icon('MapPin',17)} Autour de moi</a>
+      <a class="text-btn" href="#/profile/nutrition">${icon('ChartPie',17)} Mes objectifs nutritionnels</a>
+    </nav>
     <p class="safety-note">${icon('Info',16)} En cas d’allergie, confirme les ingrédients et les risques de contamination avec le restaurant.</p>
   `;
 }
@@ -289,6 +307,7 @@ function renderResultsScreen(displayedResults: AnalysisResult[], displayedGroupR
   }
 
   const activeTab = getResultsTab();
+  const severe = EU_MAJOR_ALLERGENS.filter(({id}) => getEnabledProfiles().some(p => p.severeAllergens?.includes(id)));
 
   return `
     <div class="summary-context">
@@ -299,15 +318,20 @@ function renderResultsScreen(displayedResults: AnalysisResult[], displayedGroupR
     </div>
     ${getEnabledProfiles().some(p => !(p.rules.length || p.allergens.length || p.intolerances.length || p.customForbiddenTerms.length || p.customCautionTerms.length)) ? `
       <div class="notice">${icon('Info')}<span>${settings.mode === 'group' ? 'Au moins un profil n’a aucune restriction.' : 'Aucune restriction renseignée.'} <a href="#/profile/allergies">Vérifie ton profil et tes allergies</a> avant de te fier aux résultats.</span></div>` : ''}
+    ${severe.length ? `<div class="notice severe-notice">${icon('TriangleAlert')}<span>
+      <strong>Allergie grave · ${severe.map(a => escapeHtml(a.label)).join(', ')}</strong>
+      Confirme chaque ingrédient, les traces et la préparation séparée avec la cuisine. En cas de doute, ne commande pas le plat.
+      <a href="#/results/assistant">Préparer mes questions</a></span></div>` : ''}
     <section class="result-summary" aria-label="Filtrer les résultats">
       ${([['safe','CircleCheck','Compatibles'],['caution','TriangleAlert','À vérifier'],['blocked','CircleX','À éviter'],['unknown','CircleHelp','Inconnus']] as const).map(([id,glyph,label]) =>
         `<button class="score score--${id}" data-action="filter-status" data-status="${id}" aria-pressed="${activeTab==='dishes' && settings.statusFilter===id}">${icon(glyph,22)}<strong>${stats[id]}</strong><span>${label}</span></button>`).join('')}
     </section>
     ${results.length >= 80 ? '<p class="notice">Limite de 80 plats atteinte. Vérifie la fin de la carte et analyse la suite séparément.</p>' : ''}
-    ${selectionPanel(getSelection(), activeTab !== 'assistant')}
+    ${selectionPanel(getSelection(), activeTab !== 'assistant', renderNutritionSummary)}
     <nav class="section-tabs results-tabs" aria-label="Vues des résultats">
       <a href="#/results/summary" class="section-tab ${activeTab === 'summary' ? 'section-tab--active' : ''}" ${activeTab === 'summary' ? 'aria-current="page"' : ''}>${icon('HandPlatter',18)} <span class="long-label">Plan de commande</span><span class="short-label">Plan</span></a>
       <a href="#/results/dishes" class="section-tab ${activeTab === 'dishes' ? 'section-tab--active' : ''}" ${activeTab === 'dishes' ? 'aria-current="page"' : ''}>${icon('ClipboardList',18)} <span class="long-label">Tous les plats</span><span class="short-label">Plats</span></a>
+      <a href="#/results/nutrition" class="section-tab ${activeTab === 'nutrition' ? 'section-tab--active' : ''}" ${activeTab === 'nutrition' ? 'aria-current="page"' : ''}>${icon('ChartPie',18)}Nutrition</a>
       <a href="#/results/assistant" class="section-tab ${activeTab === 'assistant' ? 'section-tab--active' : ''}" ${activeTab === 'assistant' ? 'aria-current="page"' : ''}>${icon('MessageCircle',18)} <span class="long-label">Assistant serveur</span><span class="short-label">Assistant</span></a>
     </nav>
     <div class="screen-stack result-tab-panel">
@@ -315,14 +339,16 @@ function renderResultsScreen(displayedResults: AnalysisResult[], displayedGroupR
         ? renderResultsPanel(displayedResults, displayedGroupRows)
         : activeTab === 'assistant'
           ? renderServerAssistantPanel()
-          : renderSafeOrderMode()}
+          : activeTab === 'nutrition'
+            ? renderNutrition({ profile: getActiveProfile(), results, selectedIds, groupRows: settings.mode === 'group' ? groupRows : undefined })
+            : renderSafeOrderMode()}
     </div>
   `;
 }
 
-function getResultsTab(): 'summary' | 'dishes' | 'assistant' {
+function getResultsTab(): 'summary' | 'dishes' | 'assistant' | 'nutrition' {
   const tab = window.location.hash.replace(/^#\/?/, '').split('/')[1];
-  return tab === 'summary' || tab === 'assistant' ? tab : 'dishes';
+  return tab === 'summary' || tab === 'assistant' || tab === 'nutrition' ? tab : 'dishes';
 }
 
 function renderResultsPanel(displayedResults: AnalysisResult[], displayedGroupRows: GroupAnalysisRow[]): string {
@@ -368,7 +394,7 @@ function renderProfileScreen(activeProfile: UserProfile): string {
 
 function getProfileTab(): ProfileTab {
   const tab = window.location.hash.replace(/^#\/?/, '').split('/')[1] as ProfileTab;
-  return ['identity', 'diet', 'allergies', 'intolerances', 'personal', 'corrections', 'history', 'privacy'].includes(tab) ? tab : 'identity';
+  return ['identity', 'diet', 'allergies', 'intolerances', 'personal', 'corrections', 'history', 'privacy', 'account', 'nutrition'].includes(tab) ? tab : 'identity';
 }
 
 function renderProfileTabs(activeTab: ProfileTab): string {
@@ -378,9 +404,11 @@ function renderProfileTabs(activeTab: ProfileTab): string {
     ['allergies', 'Allergies'],
     ['intolerances', 'Intolérances'],
     ['personal', 'Termes'],
+    ['nutrition', 'Nutrition'],
     ['corrections', 'Corrections'],
     ['history', 'Historique'],
     ['privacy', 'Données'],
+    ['account', 'Compte'],
   ];
   return `
     <nav class="section-tabs profile-tabs" aria-label="Sections du profil">
@@ -390,6 +418,8 @@ function renderProfileTabs(activeTab: ProfileTab): string {
 }
 
 function renderProfileTabContent(tab: ProfileTab, profile: UserProfile): string {
+  if (tab === 'account') return renderAccount();
+  if (tab === 'nutrition') return renderProfileGoals(profile, !!currentRecord);
   if (tab === 'diet') {
     return `
       <div class="card__header"><div><p class="eyebrow">Alimentation</p><h2 id="profile-panel-title">Règles alimentaires</h2></div></div>
@@ -406,6 +436,7 @@ function renderProfileTabContent(tab: ProfileTab, profile: UserProfile): string 
       <div class="check-grid check-grid--compact">
         ${EU_MAJOR_ALLERGENS.map((allergen) => renderCheckbox('allergen', allergen.id, allergen.label, profile.allergens.includes(allergen.id), allergen.examples, false)).join('')}
       </div>
+      ${severeOptions(profile)}
     `;
   }
   if (tab === 'intolerances') {
@@ -438,7 +469,7 @@ function renderProfileTabContent(tab: ProfileTab, profile: UserProfile): string 
       <div class="card__header"><div><p class="eyebrow">Confidentialité</p><h2 id="profile-panel-title">Données sur cet appareil</h2></div></div>
       <div class="privacy-notice">
         <strong>Stockage local non chiffré</strong>
-        <span>Les profils, allergies, historiques et corrections sont enregistrés dans le stockage de ce navigateur. Tes scans restent ici. Seuls les restaurants, les corrections ou les contributions que tu choisis de synchroniser sont envoyés. La recherche Open Food Facts transmet le nom du plat à ce service. L’effacement ne concerne que cet appareil.</span>
+        <span>Les profils, allergies, historiques et corrections sont enregistrés dans le stockage de ce navigateur. Tes scans restent ici. Tu peux transférer tes profils et objectifs avec le <a href="#/profile/account">coffre chiffré</a> et partager tes corrections volontairement. Les recherches autour de toi transmettent le lieu ou la position aux services OpenStreetMap. La recherche Open Food Facts transmet le nom du plat à ce service. L’effacement ne concerne que cet appareil.</span>
       </div>
       <h3>Sauvegarde des profils</h3>
       <p class="muted">Le fichier JSON contient les préférences et allergies en clair. L’import conserve tes profils existants.</p>
@@ -524,6 +555,7 @@ function renderMemoryCard(embedded = false): string {
 function renderCommunityScreen(): string {
   return `
     <div class="screen-stack">
+      ${renderCommunityCloud()}
       ${renderCommunityPanel()}
       ${moderationEnabled ? `<details class="tool-drawer moderation-drawer">
         <summary><span><strong>Modération et qualité</strong><small>Réservé à la validation des contributions publiques.</small></span><em>Ouvrir</em></summary>
@@ -921,6 +953,7 @@ function renderServerAssistantPanel(): string {
           <p class="muted">Lis les questions prioritaires et note les réponses pendant l’échange.</p>
         </div>
         <div class="toolbar">
+          ${!selectedIds.size ? `<button class="primary" data-action="show-server-card">${icon('ZoomIn')}Montrer au serveur</button>` : ''}
           <button class="ghost" data-action="copy-server-assistant-main">Copier script</button>
           <button class="ghost" data-action="speak-server-assistant">Lire à voix haute</button>
         </div>
@@ -1325,7 +1358,7 @@ function renderCommunityPanel(): string {
         <strong>${backendConfigured ? 'Données partagées' : 'Données locales'}</strong>
         <span>${backendConfigured
           ? 'Seuls le plat, le restaurant, la localisation optionnelle, et les ingrédients sont envoyés lors de la synchronisation. Les notes privées, le profil et l’historique restent sur cet appareil.'
-          : 'Les corrections restent dans ce navigateur jusqu’à un export manuel. Le profil, les allergies personnelles et l’historique ne sont jamais inclus dans cet export.'}</span>
+          : 'Les corrections restent dans ce navigateur jusqu’à un export ou un envoi manuel. Le profil, les allergies personnelles et l’historique ne sont jamais inclus dans cet export.'}</span>
       </div>
 
       <nav class="section-tabs community-tabs" aria-label="Sections communautaires">
@@ -1390,6 +1423,7 @@ function renderCommunityContributionItem(item: PublicDishContribution): string {
         <strong>${escapeHtml(item.dishName)}</strong>
         <small>${escapeHtml([item.restaurantName, item.restaurantCity].filter(Boolean).join(' · ') || 'Restaurant non renseigné')}</small>
         <span>${escapeHtml(summary)}</span>
+        ${getCommunityTab() === 'local' ? renderCloudSend(item) : ''}
       </div>
       <em>${escapeHtml(communityStatusLabel(item.status))}</em>
     </div>
@@ -1760,6 +1794,7 @@ function renderResultCard(result: AnalysisResult): string {
         <div>
           <span class="status-badge status-badge--${result.status}">${statusLabel(result.status)}</span>
           <h3>${escapeHtml(result.menuItem.rawName)} ${result.menuItem.price ? `<em>${escapeHtml(result.menuItem.price)}</em>` : ''}</h3>
+          ${renderNutritionBadge(result.menuItem)}
           ${result.menuItem.section ? `<span class="section-pill">${escapeHtml(result.menuItem.section)}</span>` : ''}
           <p>${escapeHtml(primaryReason)}</p>
         </div>
@@ -1810,6 +1845,7 @@ function renderGroupRowCard(row: GroupAnalysisRow): string {
         <div>
           <span class="status-badge status-badge--${row.aggregateStatus}">${groupStatusLabel(row)}</span>
           <h3>${escapeHtml(row.menuItem.rawName)} ${row.menuItem.price ? `<em>${escapeHtml(row.menuItem.price)}</em>` : ''}</h3>
+          ${renderNutritionBadge(row.menuItem)}
           ${row.menuItem.section ? `<span class="section-pill">${escapeHtml(row.menuItem.section)}</span>` : ''}
           <p>${escapeHtml(row.menuItem.description || `Sans conflit détecté pour ${row.safeCount} sur ${row.results.length} personnes.`)}</p>
         </div>
@@ -1978,6 +2014,7 @@ function syncActiveProfileFromDom() {
     customCautionTerms: cautionInput ? splitTerms(cautionInput.value) : active.customCautionTerms,
   };
 
+  if (hasAllergenControls) updated.severeAllergens = getCheckedValues<AllergenId>('severe', updated.allergens);
   profiles = profiles.map((profile) => profile.id === updated.id ? updated : profile);
   saveProfiles(profiles);
 }
@@ -3039,8 +3076,20 @@ function showProfiles() {
     ${profiles.map(p => `<button data-id="${escapeHtml(p.id ?? '')}">${icon('UserRound')} ${escapeHtml(p.name)} ${p.id === active.id ? icon('Check') : ''}</button>`).join('')}
     <a href="#/profile">${icon('Settings2')} Gérer mes profils ${icon('ChevronRight')}</a>
     <a href="#/profile/history">${icon('History')} Historique ${icon('ChevronRight')}</a>
+    <a href="#/profile/nutrition">${icon('ChartPie')} Objectifs nutritionnels ${icon('ChevronRight')}</a>
+    <a href="#/profile/account">${icon('Cloud')} Compte et sauvegardes ${icon('ChevronRight')}</a>
     <a href="#/profile/privacy">${icon('LockKeyhole')} Données et confidentialité ${icon('ChevronRight')}</a>
+    ${canOfferInstallation() ? `<button data-install>${icon('Download')} Installer l’application</button>` : ''}
   </div>`);
+  dialog.querySelector('[data-install]')?.addEventListener('click', async () => {
+    dialog.close();
+    if (await offerInstallation()) return;
+    showDialog('Installer l’application', `<div class="dialog-content">
+      <p><strong>Sur iPhone ou iPad</strong><br>Dans Safari, ouvre le menu Partager puis choisis « Sur l’écran d’accueil » et « Ajouter ».</p>
+      <p><strong>Sur Android ou ordinateur</strong><br>Dans le menu de Chrome ou Edge, choisis « Installer l’application » ou « Ajouter à l’écran d’accueil » si cette option est proposée.</p>
+      <p class="muted">Ouvre l’app une première fois avec Internet pour préparer la lecture hors ligne.</p>
+    </div>`);
+  });
   dialog.addEventListener('click', e => {
     const id = (e.target as Element).closest<HTMLElement>('[data-id]')?.dataset.id;
     if (!id) return;
@@ -3144,6 +3193,12 @@ app.addEventListener('click', async (event) => {
 
   const action = button.dataset.action;
 
+  if (action === 'show-server-card') {
+    const plan = getCurrentSafeOrderPlan();
+    if (plan) showServerCard(serverAssistantLanguage, getSelection().map(item => item.menuItem.rawName),
+      language => buildServerAssistant(plan, { language, tone: serverAssistantTone, urgency: serverAssistantUrgency }, serverAnswers).mainScript);
+    return;
+  }
   if (action === 'clear-filters') {
     settings.statusFilter = 'all';
     settings.resultSearch = '';
@@ -3444,6 +3499,7 @@ app.addEventListener('click', async (event) => {
     const active = getActiveProfile();
     if (profiles.length <= 1) return;
     if (!confirmDestructive(`Supprimer définitivement le profil “${active.name}” ?`)) return;
+    if (active.id) clearGoal(active.id);
     profiles = profiles.filter((profile) => profile.id !== active.id);
     settings.activeProfileId = profiles[0]?.id ?? DEFAULT_SETTINGS.activeProfileId;
     settings.enabledProfileIds = settings.enabledProfileIds.filter((id) => id !== active.id);
@@ -3457,6 +3513,7 @@ app.addEventListener('click', async (event) => {
 
   if (action === 'reset-profiles') {
     if (!confirmDestructive('Réinitialiser tous les profils et effacer les résultats en cours ?')) return;
+    importGoals([], [], true);
     profiles = resetAllProfiles();
     settings = normalizeSettings(DEFAULT_SETTINGS);
     results = [];
@@ -3885,6 +3942,7 @@ app.addEventListener('click', async (event) => {
 app.addEventListener('change', async (event) => {
   const target = event.target as HTMLInputElement | HTMLSelectElement;
 
+  if (target.id === 'vaultFile') return;
   if (target instanceof HTMLInputElement && target.type === 'file') {
     const file = target.files?.[0];
     target.value = '';
@@ -4113,5 +4171,40 @@ window.addEventListener('hashchange', () => {
   render();
 });
 
+initNutrition(app, render);
+initNearby(app, render, restaurant => {
+  setRestaurantActive(restaurant);
+  location.hash = '#/restaurants';
+  announce(restaurant.name + ' ajouté à tes adresses.');
+}, (restaurant, knownMenu) => {
+  if (reading) return announce('Attends la fin de la lecture du menu.');
+  resetReader();
+  setRestaurantActive(restaurant);
+  menuText = knownMenu;
+  readerTab = 'text';
+  activeSource = 'manual';
+  resetTranslationState();
+  navigateToView('scanner');
+});
+initCommunityCloud(app, render, () => communityQueue,
+  item => { communityQueue = updateCommunityContribution(item); },
+  db => {
+    publicDbCache = db;
+    saveCachedPublicDatabase(db);
+    searchCommunityCache(communitySearch);
+  });
+initAccount(app, render, () => ({
+  profiles,
+  activeId: settings.activeProfileId,
+  goals: exportGoals().filter(goal => profiles.some(p => p.id === goal.profileId)),
+  updatedAt: new Date().toISOString(),
+}), value => {
+  profiles = value.profiles;
+  saveProfiles(profiles);
+  importGoals(value.goals ?? [], profiles.map(p => p.id!), true);
+  settings = { ...settings, activeProfileId: value.activeId, enabledProfileIds: [value.activeId], mode: 'single' };
+  persistSettings();
+  reanalyzeCurrentState();
+});
 reanalyzeCurrentState();
 render();

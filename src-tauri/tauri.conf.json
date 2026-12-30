@@ -15,9 +15,10 @@
         "title": "Can I Eat It",
         "width": 1280,
         "height": 900,
-        "minWidth": 980,
+        "minWidth": 390,
         "minHeight": 680,
         "resizable": true,
+        "dragDropEnabled": false,
         "fullscreen": false
       }
     ],
@@ -28,8 +29,15 @@
   "bundle": {
     "active": true,
     "targets": "all",
-    "category": "HealthAndFitness",
-    "shortDescription": "Menu scanner for dietary compatibility",
-    "longDescription": "Can I Eat It V12 scans and OCRs menus, translates foreign menu terms offline for dietary analysis, checks dishes against profiles, learns corrections, syncs anonymized community data, and includes restaurant intelligence, safe order mode, moderation, and a multilingual server assistant."
+    "icon": [
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/128x128@2x.png",
+      "icons/icon.icns",
+      "icons/icon.ico"
+    ],
+    "category": "HealthcareAndFitness",
+    "shortDescription": "Lecture et analyse de menus",
+    "longDescription": "Importez une photo, un texte ou un PDF pour comparer les plats à vos profils et préparer vos questions au restaurant."
   }
 }

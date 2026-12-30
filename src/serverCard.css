@@ -1,0 +1,168 @@
+dialog.server-card-dialog {
+  --card-gutter:clamp(20px,4vw,36px);
+  width:min(94vw,740px);
+  max-height:94dvh;
+  background:#fffefa;
+  color:#211d19;
+  overscroll-behavior:contain;
+}
+dialog.server-card-dialog::backdrop {
+  background:#171512f7;
+  backdrop-filter:blur(16px);
+}
+.server-card-dialog .dialog-head {
+  padding:12px var(--card-gutter);
+  background:#26231f;
+  border-bottom:none;
+  color:#fff;
+}
+.server-card-dialog .dialog-head h2 { font-size:1.16rem; }
+.server-card-dialog [data-close] { width:42px; height:42px; background:#ffffff19; }
+.server-card-dialog [data-close]:hover { background:#ffffff36; }
+.server-card-controls,
+.server-card-controls label {
+  display:flex;
+  align-items:center;
+  gap:10px;
+}
+.server-card-controls {
+  justify-content:space-between;
+  flex-wrap:wrap;
+  padding:14px var(--card-gutter);
+  border-bottom:1px solid #d5cec2;
+}
+.server-card-controls select, .server-card-controls .ghost {
+  min-height:44px;
+  color:#27221d;
+  font-weight:700;
+  border-color:#c5bcae;
+}
+.server-card-sheet {
+  padding:clamp(22px,4vw,34px) var(--card-gutter);
+  color:#1e1b17;
+  overflow-wrap:anywhere;
+  text-wrap:pretty;
+}
+.server-card-sheet h3 {
+  font:730 clamp(1.34rem,3.8vw,1.8rem)/1.24 var(--display);
+  letter-spacing:-.02em;
+}
+.server-card-dishes {
+  margin-top:1.15em;
+  padding:14px 0;
+  border-block:3px double #b8ac99;
+}
+.server-card-dishes h4 {
+  display:flex;
+  align-items:center;
+  gap:8px;
+  margin-bottom:6px;
+  font:750 .88rem/1.35 "DM Sans Variable",sans-serif;
+  letter-spacing:.075em;
+  text-transform:uppercase;
+  color:#8d2a19;
+}
+.server-card-dishes ul {
+  display:flex;
+  flex-wrap:wrap;
+  gap:4px 0;
+  padding:0;
+  margin:0;
+  list-style:none;
+  font-size:1.19rem;
+  font-weight:700;
+}
+.server-card-dishes li:not(:last-child)::after {
+  content:'·';
+  padding-inline:10px;
+}
+.server-card-questions {
+  margin:1.1em 0;
+  padding:0;
+  list-style:none;
+  counter-reset:card-question;
+  font-size:clamp(1.15rem,2.8vw,1.35rem);
+  line-height:1.4;
+  font-weight:570;
+}
+.server-card-questions li {
+  display:grid;
+  grid-template-columns:1.7rem minmax(0,1fr);
+  align-items:start;
+  gap:10px;
+  padding:12px 0;
+  counter-increment:card-question;
+}
+.server-card-questions li + li { border-top:1px solid #d5cec2; }
+.server-card-questions li:not(.server-card-allergy)::before {
+  content:counter(card-question,decimal-leading-zero);
+  color:#7f2a19;
+  font:700 .95rem/1.9 ui-monospace,Consolas,monospace;
+}
+.server-card-questions li.server-card-allergy {
+  counter-increment:none;
+  padding:14px;
+  margin-block:8px;
+  border:2px solid #9a2c19;
+  border-radius:14px;
+  color:#601d12;
+  background:#fff1e9;
+  font-weight:740;
+}
+.server-card-questions li.server-card-allergy + li { border-top:0; }
+.server-card-allergy svg { margin-top:3px; }
+.server-card-outro {
+  font-size:1.1rem;
+  font-weight:610;
+  line-height:1.45;
+  padding-top:16px;
+  border-top:2px solid currentColor;
+}
+.server-card-print { display:none; }
+
+@media screen and (max-width:560px) {
+  dialog.server-card-dialog {
+    width:100%;
+    height:100dvh;
+    max-height:100dvh;
+    margin:0;
+    border-radius:0;
+    padding-bottom:env(safe-area-inset-bottom);
+  }
+  .server-card-dialog .dialog-head { padding-top:calc(10px + env(safe-area-inset-top)); }
+  .server-card-controls { padding-block:10px; }
+  .server-card-controls select, .server-card-controls .ghost { padding-inline:10px; font-size:.94rem; }
+  .server-card-questions li { grid-template-columns:1.42rem minmax(0,1fr); gap:8px; }
+  .server-card-questions li.server-card-allergy { padding:12px 10px; }
+}
+
+@media print {
+  html:has(.server-card-print) { background:white; }
+  body:has(> .server-card-print) {
+    display:block;
+    overflow:visible !important;
+    background:white;
+    margin:0;
+  }
+  body:has(> .server-card-print) > :not(.server-card-print),
+  dialog.server-card-dialog::backdrop { display:none !important; }
+  .server-card-sheet.server-card-print { display:block; padding:0; color:black; }
+  .server-card-print h3 { font-size:17pt; break-after:avoid; }
+  .server-card-print .server-card-dishes { padding-block:8pt; border-color:black; }
+  .server-card-print h4 { color:black; break-after:avoid; }
+  .server-card-print ul { display:block; font-size:13pt; }
+  .server-card-print ul li { display:inline; }
+  .server-card-print .server-card-questions { font-size:14pt; line-height:1.32; margin:9pt 0; }
+  .server-card-print .server-card-questions li,
+  .server-card-print .server-card-outro {
+    display:block;
+    background:none;
+    color:black;
+    border-color:black;
+    break-inside:avoid;
+    padding-block:8pt;
+  }
+  .server-card-print .server-card-questions li:not(.server-card-allergy)::before { color:black; margin-inline-end:8pt; }
+  .server-card-print .server-card-allergy svg { display:inline; vertical-align:middle; margin:0 6pt 0 0; }
+  .server-card-print .server-card-outro { font-size:12pt; }
+}

@@ -7,7 +7,7 @@ const MAX_FILE_BYTES = 2 * 1024 * 1024;
 const ALLERGENS = new Set<string>(EU_MAJOR_ALLERGENS.map(({ id }) => id));
 const DIETS = new Set(['vegetarian', 'vegan', 'pescetarian']);
 const FIELDS = new Set([
-  'id', 'name', 'rules', 'allergens', 'intolerances', 'strictness',
+  'id', 'name', 'rules', 'allergens', 'severeAllergens', 'intolerances', 'strictness',
   'customForbiddenTerms', 'customCautionTerms', 'color', 'enabled',
 ]);
 
@@ -30,6 +30,8 @@ export function isValidProfile(value: unknown): value is UserProfile {
     && isList(profile.rules) && profile.rules.every((rule) => Object.hasOwn(RULE_LABELS, rule))
     && new Set(profile.rules.filter((rule) => DIETS.has(rule))).size <= 1
     && isList(profile.allergens) && profile.allergens.every((key) => ALLERGENS.has(key))
+    && (profile.severeAllergens === undefined || (isList(profile.severeAllergens)
+      && profile.severeAllergens.every((key) => profile.allergens!.includes(key))))
     && isList(profile.intolerances) && profile.intolerances.every((key) => ALLERGENS.has(key))
     && isList(profile.customForbiddenTerms) && isList(profile.customCautionTerms)
     && (profile.enabled === undefined || typeof profile.enabled === 'boolean')
@@ -51,7 +53,7 @@ export function downloadProfiles(profiles: UserProfile[]): void {
 }
 
 function signature(profile: UserProfile): string {
-  const lists = [profile.rules, profile.allergens, profile.intolerances, profile.customForbiddenTerms, profile.customCautionTerms];
+  const lists = [profile.rules, profile.allergens, profile.severeAllergens ?? [], profile.intolerances, profile.customForbiddenTerms, profile.customCautionTerms];
   return JSON.stringify([profile.strictness, ...lists.map((list) => [...new Set(list)].sort())]);
 }
 

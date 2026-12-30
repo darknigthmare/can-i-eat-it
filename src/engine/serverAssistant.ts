@@ -348,13 +348,25 @@ export function buildServerQuestions(plan: DietaryOrderPlan, options: ServerAssi
   }
 
   if (plan.declaredAllergens?.length) {
-    const original = allergyQuestion(plan.declaredAllergens, 'fr');
+    const severe = plan.severeAllergens ?? [];
+    const alert = (language: ServerAssistantLanguage) => {
+      const allergens = new Intl.ListFormat(language).format(severe.map(id => ALLERGEN_NAMES[language][id]));
+      const prefix = { fr: 'Allergie grave', en: 'Severe allergy', de: 'Schwere Allergie', it: 'Allergia grave', es: 'Alergia grave' };
+      return (severe.length ? `${prefix[language]} · ${allergens}. ` : '') + allergyQuestion(plan.declaredAllergens!, language);
+    };
+    const original = alert('fr');
+    const cross = CATEGORY_TRANSLATIONS.fr.cross_contamination;
+    deduped.set('cross_contamination', {
+      id: makeQuestionId(context, 'cross_contamination', cross),
+      category: 'cross_contamination', priority: 'high', original: cross,
+      text: CATEGORY_TRANSLATIONS[options.language].cross_contamination,
+    });
     deduped.set('allergen', {
       id: makeQuestionId(context, 'allergen', original),
       category: 'allergen',
       priority: 'high',
       original,
-      text: allergyQuestion(plan.declaredAllergens, options.language),
+      text: alert(options.language),
     });
   }
 

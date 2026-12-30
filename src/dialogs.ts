@@ -23,6 +23,17 @@ export function showDialog(title: string, content: string) {
   return dialog;
 }
 
+export function severeOptions(profile: UserProfile): string {
+  if (!profile.allergens.length) return '';
+  return `<div class="severe-options">
+    <strong>Quelles allergies sont graves ?</strong>
+    <p>Les allergies cochées ici seront signalées comme graves au serveur. Toutes les allergies déclarées bloquent un plat en cas de détection.</p>
+    <div class="actions">${EU_MAJOR_ALLERGENS.filter(entry => profile.allergens.includes(entry.id)).map(entry =>
+      `<label class="toggle"><input type="checkbox" data-kind="severe" value="${entry.id}"
+        ${profile.severeAllergens?.includes(entry.id) ? 'checked' : ''}>${html(entry.label)}</label>`).join('')}</div>
+  </div>`;
+}
+
 export function editPreferences(profile: UserProfile, panel: string, apply: (next: UserProfile) => void) {
   const panels = { diet: 'Régimes', allergies: 'Allergies', intolerances: 'Intolérances' };
   const draft = structuredClone(profile);
@@ -43,7 +54,7 @@ export function editPreferences(profile: UserProfile, panel: string, apply: (nex
     dialog.querySelector('#options')!.innerHTML = `<p class="muted">${hint}</p><div class="check-grid">
       ${choices.map(({id, label, examples}) => `<label class="check-card" title="${html(examples)}">
         <input type="checkbox" value="${id}" ${(draft[property] as string[]).includes(id) ? 'checked' : ''}><span>${html(label)}</span>
-      </label>`).join('')}</div><a class="text-btn" href="#/profile/personal">Mes termes personnalisés ${icon('ChevronRight', 16)}</a>`;
+      </label>`).join('')}</div><div id="severe-allergies">${panel === 'allergies' ? severeOptions(draft) : ''}</div><a class="text-btn" href="#/profile/personal">Mes termes personnalisés ${icon('ChevronRight', 16)}</a>`;
   }
   paint();
   dialog.addEventListener('change', event => {
@@ -52,9 +63,18 @@ export function editPreferences(profile: UserProfile, panel: string, apply: (nex
       draft.rules = toggleDiet(draft.rules, input.value as RuleId);
       dialog.querySelectorAll<HTMLInputElement>('input').forEach(box => box.checked = draft.rules.includes(box.value as RuleId));
     } else {
+      if (input.dataset.kind === 'severe') {
+        const previous = draft.severeAllergens ?? [];
+        draft.severeAllergens = input.checked ? [...previous, input.value as AllergenId] : previous.filter(id => id !== input.value);
+        return;
+      }
       const key = panel === 'allergies' ? 'allergens' : 'intolerances';
       const id = input.value as AllergenId;
       draft[key] = input.checked ? [...draft[key], id] : draft[key].filter(item => item !== id);
+      if (panel === 'allergies') {
+        draft.severeAllergens = (draft.severeAllergens ?? []).filter(item => draft.allergens.includes(item));
+        dialog.querySelector('#severe-allergies')!.innerHTML = severeOptions(draft);
+      }
     }
   });
   dialog.addEventListener('click', (event) => {

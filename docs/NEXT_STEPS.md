@@ -1,4 +1,15 @@
-# Prochaines passes possibles après V11
+# Suivi du concept
+
+| Étape | Fonctions disponibles | Vérification restante |
+| --- | --- | --- |
+| V12 | Traduction locale de termes culinaires | Évaluer les recettes absentes du dictionnaire avec des cartes réelles |
+| V13 | [Nutrition par portion, alertes et objectifs](NUTRITION.md) | Enrichir les recettes types à partir de références vérifiables |
+| V14 | [Sauvegarde chiffrée, compte facultatif et communauté](SUPABASE.md) | Configurer chaque projet de production et tester deux comptes réels |
+| V15 | Recherche de restaurants, indications de régimes et analyse des menus connus | Vérifier les résultats sur place, les informations cartographiques sont contributives |
+| V16 | [Allergies graves et questions prioritaires](SAFETY.md) | Tester les formulations avec des restaurateurs dans chaque langue |
+| V17 | Web installable, [préparation des applications natives](NATIVE.md) | Tester les paquets sur appareils et signer les versions de distribution |
+
+Les objectifs initiaux sont repris ci-dessous.
 
 ## V12 — Traduction menu étranger
 

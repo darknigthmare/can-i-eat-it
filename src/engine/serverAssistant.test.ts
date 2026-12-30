@@ -127,3 +127,14 @@ describe('serverAssistant', () => {
     expect(new Set(categories).size).toBe(categories.length);
   });
 });
+
+it('signale la gravité déclarée et vérifie la préparation séparée même sur une carte courte', () => {
+  const assistant = buildServerAssistant({ ...basePlan, declaredAllergens:['milk', 'peanuts'], severeAllergens:['peanuts'] },
+    { language: 'en', tone: 'short', urgency: 'standard' });
+  expect(assistant.questions.slice(0, 2).map(q => q.category)).toEqual(['allergen', 'cross_contamination']);
+  for (const script of [assistant.mainScript, assistant.compactScript, assistant.emergencyScript]) {
+    expect(script.fullText).toContain('Severe allergy · peanuts');
+    expect(script.fullText).toContain('milk');
+    expect(script.fullText).toContain('separate utensils');
+  }
+});

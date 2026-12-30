@@ -1,0 +1,58 @@
+.nutrition-badge { color:#54574f; background:#f3f4ee; border-radius:8px; padding:5px 9px; font-size:.8rem; font-weight:580; }
+.nutrition-link { width:fit-content; color:var(--red-dark); }
+.nut-page { display:grid; grid-template-columns:minmax(320px,.9fr) minmax(0,1.3fr); align-items:start; gap:24px; overflow-wrap:anywhere; }
+.nut-overview, .nut-list, .nut-page form, .nut-body, .nut-total { display:grid; gap:14px; align-content:start; }
+.nut-total { padding:22px; background:#fff; border:1px solid var(--border); border-radius:20px; box-shadow:var(--shadow); }
+.nut-total p:not(.eyebrow), .nut-help p { color:var(--muted); font-size:.9rem; }
+.nut-total p svg { display:inline; vertical-align:middle; }
+.nut-header, .nut-heading, .nut-page .nut-goals summary { display:flex; align-items:center; gap:10px; }
+.nut-header { justify-content:space-between; }
+.nut-header > span, .nut-header > svg { color:var(--red-dark); font-weight:650; }
+.nut-grid, .nut-fields { display:grid; gap:9px; grid-template-columns:repeat(2,minmax(0,1fr)); }
+.nut-metric { padding:12px; border-radius:14px; display:grid; gap:3px; align-content:start; background:var(--paper); }
+.nut-metric:first-child { background:var(--blush); }
+.nut-metric > span, .nut-macroline > span, .nut-source { color:var(--muted); font-size:.84rem; font-weight:530; }
+.nut-metric strong { font:740 1.28rem/1.26 var(--display); }
+.nut-metric small { font-size:.82rem; }
+.nut-metric progress { appearance:none; width:100%; height:6px; margin:6px 0 2px; border:0; border-radius:5px; background:#dddcd5; }
+.nut-metric progress::-webkit-progress-bar { background:#dddcd5; border-radius:5px; }
+.nut-metric progress::-webkit-progress-value { background:var(--red); border-radius:5px; }
+.nut-metric progress::-moz-progress-bar { background:var(--red); border-radius:5px; }
+.nut-targets { border-top:1px solid var(--border); padding-top:14px; }
+.nut-alerts { display:grid; gap:4px; padding:11px 13px; border-left:3px solid #625488; border-radius:4px 12px 12px 4px; background:#f3f0fa; color:#413361; font-size:.89rem; line-height:1.42; font-weight:480; }
+.nut-alert-title { display:flex; align-items:flex-start; gap:7px; font-weight:740; }
+.nut-alert-title svg { margin-top:1px; }
+.nut-alerts b { font-weight:700; }
+.nut-page .nut-goals summary, .nut-dish .result > summary { list-style:none; margin-bottom:0; }
+.nut-page .nut-goals summary > svg:last-child { margin-left:auto; }
+.nut-page details[open] > summary > svg:last-child { transform:rotate(180deg); }
+.nut-help { padding:0 3px; font-size:.9rem; }
+.nut-help p, .nut-page form:not(.nut-portion) { margin-top:14px; }
+.nut-dish .result > summary { display:grid; position:relative; gap:9px; padding:18px 20px; }
+.nut-dish .result > summary > svg { position:absolute; right:18px; top:27px; }
+.nut-dish .dish-bookmark { top:15px; right:44px; z-index:1; }
+.nut-heading { padding-right:68px; flex-wrap:wrap; gap:7px; }
+.nut-heading strong { font:710 1.1rem var(--display); }
+.nut-dish .nut-source { padding-right:62px; }
+.nut-macroline { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:8px 14px; margin-top:4px; padding-top:13px; border-top:1px solid var(--border); }
+.nut-macroline > span { display:flex; flex-wrap:wrap; gap:4px 6px; }
+.nut-macroline b { color:var(--ink); }
+.nut-body { padding:16px 20px; border-top:1px solid var(--border); }
+.nut-page form.nut-portion { display:flex; align-items:end; flex-wrap:wrap; gap:10px; }
+.nut-portion label { flex:1 1 152px; }
+.nut-portion .text-btn { min-height:42px; }
+.nut-edit > summary { color:var(--red-dark); font-size:.92rem; }
+.nut-edit button { justify-self:start; }
+.nut-page .field span { font-size:.86rem; }
+@media (max-width:880px) {
+  .nut-page { grid-template-columns:1fr; }
+  .nut-grid, .nut-fields { grid-template-columns:repeat(3,minmax(0,1fr)); }
+}
+@media (max-width:510px) {
+  .nut-page .nut-grid, .nut-macroline, .nut-fields, .nut-edit .split-fields { grid-template-columns:repeat(2,minmax(0,1fr)); }
+  .nut-dish .result > summary, .nut-total, .nut-body { padding:15px; }
+  .nut-metric strong { font-size:1.1rem; }
+  .nut-edit .split-fields { gap:10px; }
+  .nut-macroline > span { font-size:.8rem; }
+}
+.nut-page.nut-profile { display:block; }

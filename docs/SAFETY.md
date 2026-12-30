@@ -47,3 +47,9 @@ La V3 est un assistant de décision, pas une source médicale ou religieuse offi
 Le mode groupe ne doit jamais masquer un risque individuel : un plat peut être OK pour une personne et bloqué pour une autre.
 
 La mémoire apprise doit être visible dans les résultats via le match `learned-db` afin que l'utilisateur sache que la conclusion vient d'une correction locale.
+
+## Signalement au restaurant
+
+Une allergie déclarée peut être marquée comme grave dans le profil ou dans la fenêtre des préférences. Cette mention est conservée dans les sauvegardes. Elle ne modifie pas la règle de blocage des autres allergies. En groupe, les questions réunissent les allergies des membres sélectionnés et précisent les allergies graves sans donner leurs noms. Les questions sur la préparation séparée restent prioritaires dans toutes les langues, même avec le ton court.
+
+Les estimations nutritionnelles et les indications OpenStreetMap ne remplacent jamais une vérification de la recette et des traces avec la cuisine.

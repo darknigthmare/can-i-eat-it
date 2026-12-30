@@ -16,6 +16,13 @@ const ocrAssets = new Map([
 function offlineAssets(): Plugin {
   return {
     name: 'local-ocr-and-offline-cache',
+    configResolved(config) {
+      // Vite embeds client variables in JS. Fail before writing anything private.
+      const key = config.env.VITE_SUPABASE_PUBLISHABLE_KEY;
+      if (key && !/^sb_publishable_[a-zA-Z0-9_-]{16,}$/.test(key.trim())) {
+        throw new Error('VITE_SUPABASE_PUBLISHABLE_KEY attend uniquement une clé publique sb_publishable_.');
+      }
+    },
     configureServer(server) {
       server.middlewares.use('/ocr', (request, response, next) => {
         const path = request.url?.split('?')[0].slice(1) ?? '';

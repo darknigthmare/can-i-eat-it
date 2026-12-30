@@ -42,6 +42,7 @@ export interface SafeOrderPlanOptions {
 
 export interface DietaryOrderPlan extends SafeOrderPlan {
   declaredAllergens?: AllergenId[];
+  severeAllergens?: AllergenId[];
   selectedNames?: string[];
 }
 
@@ -92,6 +93,7 @@ export function buildSafeOrderPlan(options: SafeOrderPlanOptions): DietaryOrderP
     activeProfileName: options.activeProfile.name,
     profileNames: activeProfiles.map((profile) => profile.name),
     declaredAllergens: unique(activeProfiles.flatMap((profile) => profile.allergens)),
+    severeAllergens: unique(activeProfiles.flatMap((profile) => profile.severeAllergens ?? [])),
     totalItems: choices.length,
     bestChoices,
     conditionalChoices,

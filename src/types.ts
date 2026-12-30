@@ -102,6 +102,7 @@ export interface UserProfile {
   name: string;
   rules: RuleId[];
   allergens: AllergenId[];
+  severeAllergens?: AllergenId[];
   intolerances: AllergenId[];
   strictness: Strictness;
   customForbiddenTerms: string[];

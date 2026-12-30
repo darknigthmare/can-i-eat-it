@@ -1,3 +1,4 @@
+import { Capacitor } from '@capacitor/core';
 import type { BackendHealth, LearnedDish, PublicDatabaseExport, PublicDishContribution, RestaurantMemory } from '../types';
 import { publicContribution } from './community';
 
@@ -7,7 +8,8 @@ const CONFIGURED_BACKEND_URL = metaEnv?.VITE_CIEI_BACKEND_URL?.trim();
 const BACKEND_URL = (CONFIGURED_BACKEND_URL || DEFAULT_BACKEND_URL).replace(/\/$/, '');
 const BACKEND_TOKEN = metaEnv?.VITE_CIEI_BACKEND_TOKEN?.trim();
 const LOCAL_HOSTS = new Set(['localhost', '127.0.0.1', '[::1]']);
-const BACKEND_CONFIGURED = Boolean(CONFIGURED_BACKEND_URL) || (typeof window !== 'undefined' && LOCAL_HOSTS.has(window.location.hostname));
+const LOCAL_WEB = typeof window !== 'undefined' && !Capacitor.isNativePlatform() && LOCAL_HOSTS.has(window.location.hostname);
+const BACKEND_CONFIGURED = Boolean(CONFIGURED_BACKEND_URL) || LOCAL_WEB;
 
 type HttpMethod = 'GET' | 'POST' | 'PATCH' | 'DELETE';
 

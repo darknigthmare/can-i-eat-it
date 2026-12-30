@@ -1,0 +1,34 @@
+.vault-grid {
+  display:grid;
+  grid-template-columns: minmax(0, .9fr) minmax(0, 1.1fr);
+  gap:20px;
+  padding:0;
+  border:none;
+  margin:16px 0;
+}
+.vault-grid section, .restore-card {
+  background:var(--paper);
+  padding:clamp(16px,2.4vw,27px);
+  border-radius:18px;
+  border:1px solid var(--border);
+}
+.vault-grid section:last-child { background:#fff8f1; border-color:#f1ddc6; }
+.vault-grid section, .vault-grid form, .restore-card {
+  display:flex;
+  flex-direction:column;
+  align-items:flex-start;
+  gap:14px;
+}
+.vault-grid form, .vault-grid label, .vault-grid input, .vault-grid details { width:100%; }
+.vault-grid label { display:grid; gap:5px; font-size:.94rem; font-weight:650; }
+.vault-grid input { padding:10px 12px; background:white; border:1px solid #d6d3c8; border-radius:10px; font-weight:450; }
+.vault-grid h3 { font-size:1.28rem; }
+.vault-grid p { font-size:.93rem; color:#5f5b52; }
+.vault-grid .unlock-form { padding-top:16px; border-top:1px dashed #d2bda5; }
+.vault-grid .restore-card { background:#fff; }
+.vault-grid .actions { margin:0; gap:12px; }
+.account-label { display:flex; align-items:center; gap:8px; color:#36705a; }
+.vault-grid section:last-child .account-label { color:var(--red-dark); }
+@media (max-width:760px) {
+  .vault-grid { grid-template-columns:minmax(0,1fr); gap:14px; }
+}

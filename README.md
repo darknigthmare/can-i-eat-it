@@ -9,8 +9,17 @@ Application web installable de lecture de menus de restaurant. Le scanner accept
 3. Examiner les raisons de chaque verdict. Les signets permettent de sélectionner des plats et de calculer un total par devise. Les prix absents sont signalés. Un seul profil incompatible suffit à exclure un plat commun.
 4. Consulter **Plan de commande** et **Assistant serveur**. Le texte en cinq langues reprend les plats sélectionnés. Les réponses enregistrées sont consultables en rouvrant le menu dans l’historique.
 5. Pour garder une adresse, ouvrir **Restaurants** puis **Associer le menu actuel**. Les corrections faites avec cette adresse s’appliquent à ce restaurant.
+6. Ouvrir **Nutrition** pour ajuster les portions, comparer les macronutriments et définir des repères personnels. Les estimations dépendent des recettes types et des quantités. [Méthode et sources](docs/NUTRITION.md).
+7. Choisir **Montrer au serveur** sur le ticket pour afficher ou imprimer les questions dans une des cinq langues. Dans **Profil → Allergies**, signaler les allergies graves à mettre en évidence.
+8. Dans **Restaurants → Autour de moi**, saisir une adresse ou autoriser la localisation pour cette recherche. Les distances sont à vol d’oiseau. Les mentions OpenStreetMap ne certifient pas les ingrédients.
 
 **Sécurité alimentaire.** Un résultat compatible indique qu’aucun conflit n’a été détecté. L’OCR peut confondre un titre avec un plat, oublier un ingrédient ou mal lire un prix. Une recette type, une traduction par dictionnaire et les réponses enregistrées ne garantissent pas l’absence d’allergène. Confirmer la composition, les traces et les conditions de préparation avec le restaurant. Voir [les règles de sécurité](docs/SAFETY.md).
+
+## Installation et comptes
+
+- Pour installer la version web, ouvrir le menu du profil et choisir **Installer l’application**. [Préparation d’Android, iOS et du bureau](docs/NATIVE.md).
+- **Profil → Compte** permet de créer une clé de sauvegarde et de transférer ses profils et objectifs avec un fichier chiffré. Conserver la clé à part. Sur le second appareil, saisir la clé et ouvrir le fichier avant de confirmer le remplacement des profils.
+- Le compte Supabase est facultatif. Pour activer la connexion par e-mail, la synchronisation manuelle du coffre et la communauté modérée, suivre le [guide Supabase](docs/SUPABASE.md). Sans configuration, le mode local et l’export fonctionnent seuls.
 
 ## Développement
 
@@ -26,7 +35,8 @@ Le serveur de développement écoute sur le port 5173. L’API SQLite locale éc
 ## Hors connexion et données personnelles
 
 - En production, ouvrir une première fois l’application sur HTTPS ou localhost et attendre la fin de l’installation du service worker. Les polices, PDF.js et les modèles Tesseract français et anglais sont fournis avec l’application. Le service worker reste désactivé en développement. Utiliser `pnpm run build` puis `pnpm run preview` pour vérifier le mode hors connexion.
-- Les images et PDF sont traités dans le navigateur. Les profils et l’historique textuel restent en stockage local non chiffré. Une réouverture depuis l’historique recalcule les résultats avec les profils actuels. Les exports de profils et d’analyse contiennent des données personnelles en clair.
+- Les images et PDF sont traités dans le navigateur. Les profils et l’historique textuel restent en stockage local non chiffré. Une réouverture depuis l’historique recalcule les résultats avec les profils actuels. L’export JSON classique du profil et l’export d’analyse contiennent des données personnelles en clair. Le coffre chiffre les profils et objectifs avec AES-GCM avant l’envoi ou le téléchargement. Il exclut les scans et l’historique.
+- La recherche par lieu interroge Nominatim. La recherche d’adresses envoie le centre et le rayon à Overpass. Le bouton **Garder hors ligne** mémorise le lieu et la position avec la recherche. Les profils et restrictions ne sont pas transmis à ces services.
 - La synchronisation manuelle des corrections et des fiches de restaurants utilise le service configuré et peut inclure leurs notes. Dans **Communauté**, le partage exclut les notes privées, les profils et les scans. Relire les noms et adresses avant d’envoyer ou d’exporter des contributions. La recherche facultative Open Food Facts transmet le nom du plat au service.
 - L’application web ne contacte pas automatiquement un serveur SQLite tiers. Hors de localhost, configurer `VITE_CIEI_BACKEND_URL` pour activer le service. Les variables de compilation `VITE_` sont visibles du client. Ne jamais y intégrer un secret administrateur.
 
