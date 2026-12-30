@@ -58,6 +58,7 @@ const statements = {
       source = excluded.source,
       updated_at = excluded.updated_at,
       use_count = excluded.use_count
+    RETURNING id
   `),
   deleteLearned: db.prepare('DELETE FROM learned_dishes WHERE id = ?'),
   listScans: db.prepare('SELECT * FROM scans ORDER BY created_at DESC LIMIT ?'),
@@ -166,7 +167,7 @@ const server = http.createServer(async (req, res) => {
     if (req.method === 'POST' && url.pathname === '/api/learned-dishes') {
       const body = await readJson(req);
       const item = normalizeLearnedDish(body);
-      statements.upsertLearned.run(itemToLearnedRow(item));
+      item.id = statements.upsertLearned.get(itemToLearnedRow(item)).id;
       sendJson(res, 200, { ok: true, item });
       return;
     }
@@ -308,7 +309,7 @@ const server = http.createServer(async (req, res) => {
         return;
       }
       const query = `%${q}%`;
-      const items = statements.searchPublicContributions.all({ query, limit }).map(rowToContribution);
+      const items = statements.searchPublicContributions.all({ query, limit }).map(rowToContribution).map(publicContribution);
       sendJson(res, 200, { items });
       return;
     }
@@ -356,6 +357,7 @@ function normalizeLearnedDish(value) {
     name,
     normalizedName,
     aliases: Array.isArray(value?.aliases) ? value.aliases : [],
+    restaurantId: typeof value?.restaurantId === 'string' ? value.restaurantId.trim() || undefined : undefined,
     restaurantName: value?.restaurantName || null,
     ingredientIds: Array.isArray(value?.ingredientIds) ? [...new Set(value.ingredientIds.map(String))] : [],
     confidence: value?.confidence || 'confirmed',
@@ -367,10 +369,13 @@ function normalizeLearnedDish(value) {
 }
 
 function itemToLearnedRow(item) {
+  // Use the existing UNIQUE index. Legacy dishes keep their original, unscoped key.
   return {
     id: item.id,
     name: item.name,
-    normalized_name: item.normalizedName,
+    normalized_name: item.restaurantId
+      ? JSON.stringify(['restaurant', item.restaurantId, item.normalizedName])
+      : item.normalizedName,
     aliases_json: JSON.stringify(item.aliases || []),
     restaurant_name: item.restaurantName || null,
     ingredient_ids_json: JSON.stringify(item.ingredientIds || []),
@@ -383,10 +388,13 @@ function itemToLearnedRow(item) {
 }
 
 function rowToLearnedDish(row) {
+  const key = row.normalized_name.startsWith('["restaurant",') ? safeJson(row.normalized_name, null) : null;
+  const scoped = Array.isArray(key) && key.length === 3 && typeof key[1] === 'string' && typeof key[2] === 'string';
   return {
     id: row.id,
     name: row.name,
-    normalizedName: row.normalized_name,
+    normalizedName: scoped ? key[2] : row.normalized_name,
+    restaurantId: scoped ? key[1] : undefined,
     aliases: safeJson(row.aliases_json, []),
     restaurantName: row.restaurant_name || undefined,
     ingredientIds: safeJson(row.ingredient_ids_json, []),
@@ -535,9 +543,20 @@ function normalizeContributionStatus(status) {
   return allowed.has(status) ? status : 'pending_review';
 }
 
+// Older clients included private analysis reasons in free-text fields.
+function publicContribution(item) {
+  const { id, kind, status, createdAt, updatedAt, dishName, restaurantName, restaurantCity, restaurantAddress,
+    ingredientIds, allergenTags, dietaryTags, sourceType, trustScore, appVersion } = item;
+  return {
+    id, kind, status, createdAt, updatedAt, dishName, normalizedDishName: normalizeText(dishName), aliases: [],
+    restaurantName, restaurantCity, restaurantAddress, ingredientIds, allergenTags, dietaryTags, sourceType, trustScore, appVersion,
+  };
+}
+
 function buildPublicExport(dishes) {
   const publicDishes = dishes
-    .filter((item) => !['rejected', 'deprecated'].includes(item.status))
+    .filter((item) => ['community_verified', 'trusted'].includes(item.status))
+    .map(publicContribution)
     .sort((a, b) => (b.trustScore || 0) - (a.trustScore || 0) || new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime());
   const restaurants = buildPublicRestaurants(publicDishes);
   return {

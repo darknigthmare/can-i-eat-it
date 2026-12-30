@@ -2,6 +2,19 @@ import { describe, expect, it } from 'vitest';
 import { parseMenuText } from './menuParser';
 
 describe('menuParser', () => {
+  it('conserve les plats courts et ne confond pas deux recettes de même nom et prix', () => {
+    const items = parseMenuText('Falafel\nBol - riz, tomates 8€\nBol - crevettes, riz 8€\nOmelette');
+    expect(items.map((item) => item.rawName)).toEqual(['Falafel', 'Bol', 'Bol', 'Omelette']);
+    expect(items[2].description).toBe('crevettes, riz');
+  });
+
+  it('garde la devise et la mention de traces qui suit le prix', () => {
+    const items = parseMenuText('Chicken salad $12.50\nSushi 9£ traces de sésame\n豆腐 400円');
+    expect(items.map((item) => item.price)).toEqual(['12.50$', '9£', '400円']);
+    expect(items[1].description).toContain('traces de sésame');
+    expect(items[2].rawName).toBe('豆腐');
+  });
+
   it('retire le séparateur placé avant le prix', () => {
     const [item] = parseMenuText('Cheesecake spéculoos - 4,90€');
 

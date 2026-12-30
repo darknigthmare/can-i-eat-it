@@ -43,7 +43,7 @@ export function buildGroupSuggestions(rows: GroupAnalysisRow[], limit = 5): Orde
   return rankGroupRows(rows).slice(0, limit).map((row) => ({
     itemName: row.menuItem.rawName,
     status: row.aggregateStatus,
-    score: row.safeCount * 100 - row.blockedCount * 45 - row.unknownCount * 20 + row.cautionCount * 10,
+    score: row.results.length ? Math.min(...row.results.map((result) => result.score)) : 0,
     subtitle: `${row.safeCount}/${row.results.length} profil(s) OK · ${row.cautionCount} à vérifier · ${row.blockedCount} bloqué(s)`,
     questions: Array.from(new Set(row.results.flatMap((result) => result.askServerQuestions))),
   }));
@@ -60,13 +60,13 @@ export function buildOrderPlanText(record: ScanRecord, restaurant?: RestaurantMe
 
   if (record.groupRows?.length) {
     lines.push('## Meilleurs choix groupe');
-    for (const row of rankGroupRows(record.groupRows).slice(0, 8)) {
-      lines.push(`- ${row.menuItem.rawName} : ${row.safeCount}/${row.results.length} OK, ${row.cautionCount} à vérifier, ${row.blockedCount} bloqué(s)`);
+    for (const row of rankGroupRows(record.groupRows).filter((row) => row.blockedCount === 0).slice(0, 8)) {
+      lines.push(`- ${row.menuItem.rawName} : ${row.safeCount}/${row.results.length} OK, ${row.cautionCount} à vérifier, ${row.unknownCount} inconnu(s)`);
     }
     lines.push('');
   } else {
     lines.push('## Meilleurs choix');
-    for (const result of rankSingleResults(record.results).slice(0, 8)) {
+    for (const result of rankSingleResults(record.results).filter((result) => result.status !== 'blocked').slice(0, 8)) {
       lines.push(`- ${result.menuItem.rawName} : ${labelStatus(result.status)} (${result.score}/100) — ${result.reasons[0]?.message ?? 'Aucun conflit détecté.'}`);
     }
     lines.push('');
@@ -83,11 +83,11 @@ export function buildOrderPlanText(record: ScanRecord, restaurant?: RestaurantMe
   }
 
   const blocked = record.groupRows?.length
-    ? record.groupRows.filter((row) => row.blockedCount === row.results.length).map((row) => row.menuItem.rawName)
+    ? record.groupRows.filter((row) => row.blockedCount > 0).map((row) => `${row.menuItem.rawName} (${row.blockedCount}/${row.results.length} profil(s) bloqué(s))`)
     : record.results.filter((result) => result.status === 'blocked').map((result) => result.menuItem.rawName);
   if (blocked.length > 0) {
     lines.push('## À éviter');
-    for (const name of blocked.slice(0, 10)) lines.push(`- ${name}`);
+    for (const name of blocked) lines.push(`- ${name}`);
   }
 
   return lines.join('\n').trim();

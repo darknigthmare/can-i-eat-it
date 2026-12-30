@@ -1,8 +1,34 @@
-# Can I Eat It — V12
+# Can I Eat It?
 
-Application **web + EXE Tauri + mobile Capacitor** pour scanner un menu de restaurant/fast-food et vérifier rapidement si les plats sont compatibles avec un profil alimentaire, religieux, allergique ou d'intolérance.
+Application web installable de lecture de menus de restaurant. Le scanner accepte une photo, du texte ou un PDF. Les quatre exemples permettent de tester le parcours sans envoyer de fichier. Le dépôt contient aussi les projets Tauri et Capacitor.
 
-La V12 ajoute la **traduction de menus étrangers** : l'app détecte/enrichit les menus anglais, espagnols, italiens, allemands, japonais, turcs et arabes avec un dictionnaire culinaire embarqué. Le nom original du plat reste visible, mais les ingrédients traduits sont ajoutés au texte d'analyse pour que le moteur alimentaire repère porc, alcool, lait/lactose, gluten, œufs, fruits de mer, arachide, soja, etc. L'OCR avancé V11, l'assistant serveur V10, la commande sûre V9, la recherche restaurant intelligente, la base communautaire et la modération restent intégrés.
+## Premier essai
+
+1. Choisir les préférences et allergies sur le scanner. En mode groupe, ajouter ou sélectionner les personnes à table.
+2. Essayer **Pizzeria** ou importer une carte. Relire le texte, les prix et les ingrédients avant de lancer **Analyser le menu**. Limites de 15 Mo par fichier, 10 pages par PDF et 80 plats par analyse.
+3. Examiner les raisons de chaque verdict. Les signets permettent de sélectionner des plats et de calculer un total par devise. Les prix absents sont signalés. Un seul profil incompatible suffit à exclure un plat commun.
+4. Consulter **Plan de commande** et **Assistant serveur**. Le texte en cinq langues reprend les plats sélectionnés. Les réponses enregistrées sont consultables en rouvrant le menu dans l’historique.
+5. Pour garder une adresse, ouvrir **Restaurants** puis **Associer le menu actuel**. Les corrections faites avec cette adresse s’appliquent à ce restaurant.
+
+**Sécurité alimentaire.** Un résultat compatible indique qu’aucun conflit n’a été détecté. L’OCR peut confondre un titre avec un plat, oublier un ingrédient ou mal lire un prix. Une recette type, une traduction par dictionnaire et les réponses enregistrées ne garantissent pas l’absence d’allergène. Confirmer la composition, les traces et les conditions de préparation avec le restaurant. Voir [les règles de sécurité](docs/SAFETY.md).
+
+## Développement
+
+Utiliser Node.js 24 et pnpm. La version minimale déclarée de Node.js est 22.13.
+
+```bash
+pnpm install --frozen-lockfile
+pnpm run dev:full
+```
+
+Le serveur de développement écoute sur le port 5173. L’API SQLite locale écoute sur le port 4177. Pour travailler uniquement sur le client, utiliser `pnpm run dev`. Les tests se lancent avec `pnpm run test`.
+
+## Hors connexion et données personnelles
+
+- En production, ouvrir une première fois l’application sur HTTPS ou localhost et attendre la fin de l’installation du service worker. Les polices, PDF.js et les modèles Tesseract français et anglais sont fournis avec l’application. Le service worker reste désactivé en développement. Utiliser `pnpm run build` puis `pnpm run preview` pour vérifier le mode hors connexion.
+- Les images et PDF sont traités dans le navigateur. Les profils et l’historique textuel restent en stockage local non chiffré. Une réouverture depuis l’historique recalcule les résultats avec les profils actuels. Les exports de profils et d’analyse contiennent des données personnelles en clair.
+- La synchronisation manuelle des corrections et des fiches de restaurants utilise le service configuré et peut inclure leurs notes. Dans **Communauté**, le partage exclut les notes privées, les profils et les scans. Relire les noms et adresses avant d’envoyer ou d’exporter des contributions. La recherche facultative Open Food Facts transmet le nom du plat au service.
+- L’application web ne contacte pas automatiquement un serveur SQLite tiers. Hors de localhost, configurer `VITE_CIEI_BACKEND_URL` pour activer le service. Les variables de compilation `VITE_` sont visibles du client. Ne jamais y intégrer un secret administrateur.
 
 ## Fonctionnalités présentes
 
@@ -24,7 +50,7 @@ La V12 ajoute la **traduction de menus étrangers** : l'app détecte/enrichit le
 - Mode solo ou mode groupe.
 - Profil utilisateur : végétarien, vegan, pescétarien, sans porc, sans alcool, halal, casher, carême/vendredi sans viande, sans bœuf, faible lactose, sans gluten, règles custom.
 - Allergies et intolérances basées sur les 14 allergènes majeurs européens.
-- Moteur de décision : OK / À vérifier / Non compatible / Inconnu.
+- Moteur de décision : Compatible / À vérifier / À éviter / Inconnu.
 - Statuts explicites et niveau de confiance pour prioriser sans présenter une estimation comme une certitude.
 - Questions à poser au restaurant, copiables plat par plat ou en feuille complète.
 - Historique local dans `localStorage`.
@@ -34,7 +60,7 @@ La V12 ajoute la **traduction de menus étrangers** : l'app détecte/enrichit le
 - **Édition des plats appris** depuis la mémoire locale.
 - **Badges ingrédients** visibles directement dans les résultats.
 - **Carnet restaurants** : recherche par nom/ville/plat/note, favoris, récents, bouton “Je suis ici” et menu connu rechargeable.
-- **Commande sûre V9/V12** : panneau de décision rapide avec colonnes “à commander”, “possible avec demande” et “à éviter”.
+- **Plan de commande** : panneau de décision rapide avec colonnes “à commander”, “possible avec demande” et “à éviter”.
 - **Modifications ciblées** : les demandes sans fromage, porc, alcool, gluten ou contamination séparée ne sont proposées que si le profil actif l’exige.
 - **Script serveur copiable V9** : texte poli prêt à lire au restaurant avec questions consolidées.
 - **Plan de commande copiable** : synthèse restaurant + meilleurs choix + modifications + questions + plats à éviter.
@@ -43,7 +69,7 @@ La V12 ajoute la **traduction de menus étrangers** : l'app détecte/enrichit le
 - **Base communautaire** : file locale, synchronisation uniquement si un service est configuré, import du cache et export JSON.
 - **Modération locale** : validation/rejet et fusion de doublons disponibles uniquement depuis une instance locale reliée au backend.
 - Connecteur Open Food Facts expérimental pour chercher une source produit/ingrédients.
-- PWA basique avec service worker.
+- Application installable avec mise en cache des ressources nécessaires à l’analyse.
 - Structure prête pour EXE Windows/macOS/Linux avec Tauri v2.
 - Structure prête Android/iOS avec Capacitor.
 - Tests unitaires du moteur via Vitest.
@@ -160,55 +186,13 @@ Copier texte enrichi -> copie la version utile pour debug ou contribution
 
 Documentation : `docs/V12_MENU_TRANSLATION.md`.
 
-## Recherche restaurant intelligente V9
+## Carnet de restaurants
 
-La V8 ajoute un cockpit terrain pour retrouver très vite un restaurant et réutiliser ce que l'app sait déjà de son menu.
+La recherche fonctionne sur les noms, villes, adresses, notes et plats connus. Une fiche permet de rouvrir le dernier menu enregistré, d’afficher les plats connus, de marquer un favori ou d’enregistrer une visite. Le restaurant sélectionné reste associé aux prochains scans jusqu’à sa désélection. Une correction ancienne qui ne précise que le nom de l’enseigne doit être vérifiée pour chaque adresse.
 
-Fonctions principales :
+## Plan de commande
 
-- recherche par nom de restaurant, ville, adresse, note et plats connus ;
-- tri intelligent, tri récent, tri par compatibilité et tri alphabétique ;
-- filtre favoris ;
-- bouton **Je suis ici** qui active le restaurant et incrémente son compteur de visite ;
-- favoris persistants ;
-- score restaurant `/100` calculé selon favoris, visites, plats connus, sources fiables, compatibilité du profil et fraîcheur de la fiche ;
-- résumé actif : nombre de plats compatibles, à vérifier, bloqués et inconnus ;
-- meilleurs plats connus selon le profil solo ou groupe ;
-- bouton **Charger menu connu** pour générer automatiquement un menu depuis les plats appris/publics du restaurant et relancer l’analyse ;
-- bouton **Copier menu connu** ;
-- recherche backend optionnelle via `GET /api/restaurants/search`.
-
-Le menu connu est construit depuis :
-
-- corrections locales apprises ;
-- contributions publiques téléchargées ;
-- file locale communautaire ;
-- restaurants synchronisés avec le backend SQLite.
-
-
-## Commande sûre V9/V12
-
-La V9 ajoute un panneau **Commande sûre** juste après le Restaurant Cockpit. Il ne remplace pas le diagnostic détaillé : il le transforme en décision rapide pour commander.
-
-Le panneau affiche :
-
-- **À commander en priorité** : les plats verts les plus fiables ;
-- **Possible avec demande** : plats orange/inconnus avec modifications ou questions à poser ;
-- **À éviter** : plats rouges ou incompatibles avec le profil ;
-- **Modifications utiles** : demandes prêtes à l'emploi, par exemple “sans fromage/crème”, “sans porc”, “sans alcool”, “cuisson séparée”, “sauce à part” ;
-- **Questions consolidées** : doublons supprimés pour ne pas poser 12 fois la même question ;
-- **Avertissements sécurité** : rappel allergie/contamination croisée/profil strict.
-
-Actions disponibles :
-
-```text
-Copier plan sûr      -> résumé complet de la commande
-Script serveur       -> message poli prêt à lire au restaurant
-Copier questions     -> seulement les questions essentielles
-Copier à éviter      -> liste des plats bloqués et raisons principales
-```
-
-En mode groupe, la V9 calcule un choix selon les profils activés : un plat peut être conseillé pour certains, à modifier pour d'autres, ou bloqué pour tout le groupe.
+Les résultats regroupent les plats sans conflit détecté, ceux à vérifier et ceux à éviter. Le plan propose des modifications ciblées et des questions. La sélection est temporaire et se réinitialise à chaque nouvelle analyse ou modification du profil. Le script peut être copié, montré à l’écran ou lu à voix haute si la synthèse vocale est disponible.
 
 ## Modération & Qualité V7/V9
 
@@ -237,7 +221,7 @@ Ce qui peut être partagé :
 - restaurant/ville/adresse optionnelle ;
 - ingrédients confirmés ou estimés ;
 - allergènes/tags alimentaires dérivés des ingrédients ;
-- notes de source : menu officiel, serveur, correction utilisateur, etc.
+- type de source, sans les notes libres.
 
 Ce qui n'est jamais partagé :
 
@@ -252,11 +236,11 @@ Flux recommandé :
 
 1. Analyse un menu.
 2. Corrige un plat avec **Corriger / apprendre** si nécessaire.
-3. Clique sur **Partager public** sur le plat ou sur **Partager** depuis la mémoire apprise.
+3. Clique sur **Préparer le partage** sur le plat ou sur **Partager** depuis la mémoire apprise.
 4. La contribution part dans une file locale offline.
-5. Clique sur **Sync contributions** quand le backend est disponible.
+5. Clique sur **Synchroniser** quand le backend est disponible.
 6. Le backend transforme le statut `queued` en `pending_review`.
-7. Le JSON public peut être exporté avec **Exporter GitHub JSON**.
+7. Chaque onglet permet d’exporter ses données en JSON. La base publique du serveur ne contient que les contributions validées.
 
 Statuts prévus :
 
@@ -331,15 +315,6 @@ pnpm run mobile:sync
 pnpm run mobile:open:ios
 ```
 
-## Utiliser Restaurant Intelligence V12
-
-1. Recherche un restaurant par nom, ville, note ou plat connu.
-2. Clique sur **Utiliser** ou renseigne une nouvelle fiche puis **Je suis ici**.
-3. Marque les restaurants importants en favori.
-4. Si des plats sont connus, clique sur **Charger menu connu** pour relancer automatiquement l’analyse sans rescanner.
-5. Analyse ou corrige les plats manquants pour enrichir la fiche.
-6. Clique sur **Copier plan de commande** pour obtenir une synthèse lisible.
-
 ## Utiliser la correction guidée
 
 Après une analyse, clique sur **Corriger / apprendre** sur un plat.
@@ -354,7 +329,7 @@ La modale permet de :
 - noter la source : confirmé par serveur, menu officiel, sauce sans alcool, cuisson séparée, etc. ;
 - modifier une correction depuis le panneau **Mémoire apprise**.
 
-La prochaine fois qu'un plat du même nom ou alias apparaît, cette correction passe avant la base générique.
+Les ingrédients explicitement lus sur la carte restent pris en compte, même lorsqu’une recette a été mémorisée.
 
 ## Architecture
 
@@ -387,7 +362,7 @@ server/
   schema.sql           Tables SQLite
 src-tauri/             Shell desktop Tauri v2
 capacitor.config.ts    Shell mobile Capacitor
-public/sw.js           Cache PWA basique
+public/sw.js           Cache des ressources de production
 ```
 
 ## Logique du moteur

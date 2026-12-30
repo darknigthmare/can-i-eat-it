@@ -245,6 +245,21 @@ export const DISHES: DishSeed[] = [
     confidence: 'probable',
   },
   {
+    id: 'tiramisu',
+    names: ['tiramisu', 'tiramisù'],
+    ingredients: ['fromage', 'oeuf', 'gluten_ble'],
+    cuisine: 'italien',
+    confidence: 'estimated',
+    notes: 'Mascarpone, œufs et biscuits fréquents. Vérifie aussi si les biscuits sont imbibés de liqueur.',
+  },
+  {
+    id: 'baklava',
+    names: ['baklava', 'baklawa'],
+    ingredients: ['gluten_ble', 'beurre', 'fruits_coque'],
+    confidence: 'probable',
+    notes: 'Pâte fine, noix ou pistaches et beurre fréquents. La garniture varie selon la recette.',
+  },
+  {
     id: 'cheesecake',
     names: ['cheesecake', 'cheese cake', 'cheesecake spéculoos', 'cheesecake speculoos'],
     ingredients: ['fromage', 'creme', 'gluten_ble', 'beurre', 'oeuf'],

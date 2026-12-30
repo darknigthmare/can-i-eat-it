@@ -57,7 +57,7 @@ const SUPPORTED_LANGUAGES: DetectedMenuLanguage[] = ['fr', 'en', 'es', 'it', 'de
 const ALLERGEN_TAGS = new Set<AllergenId>(['gluten', 'crustaceans', 'eggs', 'fish', 'peanuts', 'soy', 'milk', 'nuts', 'celery', 'mustard', 'sesame', 'sulphites', 'lupin', 'molluscs']);
 const INGREDIENT_BY_ID = new Map(INGREDIENTS.map((ingredient) => [ingredient.id, ingredient]));
 
-const GLOSSARY: GlossaryEntry[] = [
+export const GLOSSARY: GlossaryEntry[] = [
   section('starters', 'Entrées', {
     fr: ['entrees', 'entrées', 'starter', 'starters'],
     en: ['starters', 'appetizers', 'appetisers', 'small plates'],

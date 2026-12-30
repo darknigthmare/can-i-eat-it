@@ -1,9 +1,13 @@
 import type { MenuItem } from '../types';
+import { GLOSSARY } from './menuTranslation';
 import { normalizeText, titleCase } from './text';
 
-const PRICE_REGEX = /(?:^|\s)(\d{1,3}(?:[,.]\d{1,2})?)\s*(?:€|£|\$|eur\b|euros?\b|euro\b)/i;
+const PRICE_REGEX = /(?:^|\s)(?:(\d{1,4}(?:[,.]\d{1,2})?)\s*(€|£|\$|eur\b|euros?\b|¥|円)|([€£$¥])\s*(\d{1,4}(?:[,.]\d{1,2})?))/i;
 const SECTION_HINT_REGEX = /^(entr[ée]es?|starters?|tapas|plats?|sp[ée]cialit[ée]s?|burgers?|tacos|sandwichs?|menus?|desserts?|boissons?|drinks?|pizzas?|salades?|bowls?|p[âa]tes?|pasta|viandes?|grillades?|poissons?|formules?|accompagnements?|extras?)$/i;
-const IGNORE_LINE_REGEX = /^(restaurant|carte|prix|service|allerg[èe]nes?|nos\s+|du\s+jour|page\s+\d+|scan|photo)$/i;
+const IGNORE_LINE_REGEX = /^(restaurant|carte|prix|service|allergenes?|menu connu|du\s+jour|page\s+\d+|scan|photo)$/i;
+const DESCRIPTION_PREFIX = /^(?:avec|sans|sauce|servi(?:e|s|es)?|garniture|supplement|composition|ingredients?|allergenes?|traces?|peut contenir|contient|may contain|contains|with|without|au choix)\b/i;
+const SECTION_NAMES = new Set(GLOSSARY.filter((entry) => entry.category === 'section')
+  .flatMap((entry) => Object.values(entry.terms).flat()).map(normalizeText));
 
 export function parseMenuText(rawText: string): MenuItem[] {
   const cleanedLines = rawText
@@ -19,24 +23,16 @@ export function parseMenuText(rawText: string): MenuItem[] {
 
   for (let index = 0; index < cleanedLines.length; index += 1) {
     const line = cleanedLines[index];
-    if (isSectionLine(line)) {
+    if (cleanedLines.length > 1 && isSectionLine(line)) {
       currentSection = titleCase(normalizeText(line));
       continue;
     }
     if (shouldIgnore(line)) continue;
 
-    const next = cleanedLines[index + 1];
     const parsed = parseLine(line, currentSection);
-
-    if (!parsed && next && !isSectionLine(next) && !PRICE_REGEX.test(next) && items.length > 0) {
-      const last = items[items.length - 1];
-      last.description = [last.description, line].filter(Boolean).join(' · ');
-      continue;
-    }
-
     if (parsed) {
-      const maybeDescription = cleanedLines[index + 1];
-      if (maybeDescription && !PRICE_REGEX.test(maybeDescription) && !isSectionLine(maybeDescription) && looksLikeDescription(maybeDescription)) {
+      while (index + 1 < cleanedLines.length && looksLikeDescription(cleanedLines[index + 1])) {
+        const maybeDescription = cleanedLines[index + 1];
         parsed.description = [parsed.description, maybeDescription].filter(Boolean).join(' · ');
         index += 1;
       }
@@ -48,11 +44,11 @@ export function parseMenuText(rawText: string): MenuItem[] {
 }
 
 function parseLine(line: string, section?: string): MenuItem | null {
-  const withoutBullets = line.replace(/^[-–—•*\d.)\s]+/, '').trim();
-  if (withoutBullets.length < 3) return null;
-
+  const withoutBullets = line.replace(/^(?:[-–—•*]+|\d+[.)](?=\s))\s*/, '').trim();
   const priceMatch = withoutBullets.match(PRICE_REGEX);
-  const price = priceMatch ? `${priceMatch[1].replace(',', '.')}€` : undefined;
+  const price = priceMatch
+    ? (priceMatch[1] || priceMatch[4]).replace(',', '.') + (priceMatch[2] || priceMatch[3]).replace(/^eur.*$/i, '€')
+    : undefined;
   const lineWithoutPrice = (priceMatch ? withoutBullets.replace(priceMatch[0], ' ') : withoutBullets)
     .replace(/\s*[-–—:]\s*$/, '')
     .trim();
@@ -65,9 +61,7 @@ function parseLine(line: string, section?: string): MenuItem | null {
   const rawName = cleanDishName(namePart ?? lineWithoutPrice);
   const description = descriptionParts.join(' · ') || inferDescription(lineWithoutPrice, rawName);
 
-  if (!rawName || rawName.length < 3) return null;
-  if (shouldIgnore(rawName)) return null;
-  if (!price && rawName.split(' ').length === 1 && rawName.length < 14) return null;
+  if (!rawName || shouldIgnore(rawName)) return null;
 
   return {
     id: crypto.randomUUID ? crypto.randomUUID() : `${Date.now()}-${Math.random().toString(16).slice(2)}`,
@@ -104,30 +98,32 @@ function inferSection(name: string): string {
 }
 
 function splitLikelyJoinedLines(line: string): string[] {
+  // A note after a price can contain the only allergen disclosure for that dish.
   const withBreaks = line
-    .replace(/(\d{1,3}[,.]\d{1,2}\s*(?:€|eur|euros?|£|\$))\s+(?=[A-ZÉÈÀÂÊÎÔÛÇ][\wÀ-ÿ'’ -]{2,})/gi, '$1\n')
-    .replace(/(\d{1,3}\s*(?:€|eur|euros?|£|\$))\s+(?=[A-ZÉÈÀÂÊÎÔÛÇ][\wÀ-ÿ'’ -]{2,})/gi, '$1\n')
+    .replace(/(\d{1,4}(?:[,.]\d{1,2})?\s*(?:€|euros?|eur|£|\$))\s+(?=\p{L})/giu,
+      (match, price: string, offset: number) => PRICE_REGEX.test(line.slice(offset + match.length)) ? price + '\n' : match)
     .replace(/([a-zà-ÿ])\s{4,}(?=[A-ZÉÈÀÂÊÎÔÛÇ][\wÀ-ÿ'’ -]{2,})/g, '$1\n')
     .replace(/(\b(?:ENTR[ÉE]ES?|PLATS?|DESSERTS?|BOISSONS?|BURGERS?|TACOS|PIZZAS?|SALADES?|FORMULES?)\b)\s+(?=[A-ZÉÈÀÂÊÎÔÛÇ])/g, '$1\n');
   return withBreaks.split('\n');
 }
 
 function isSectionLine(line: string): boolean {
-  const normalized = normalizeText(line);
-  return SECTION_HINT_REGEX.test(normalized) && !PRICE_REGEX.test(line);
+  const normalized = normalizeText(line).replace(/:$/, '').trim();
+  return SECTION_HINT_REGEX.test(normalized) || SECTION_NAMES.has(normalized);
 }
 
 function shouldIgnore(line: string): boolean {
   const normalized = normalizeText(line);
   if (IGNORE_LINE_REGEX.test(normalized)) return true;
   if (/^\d+$/.test(normalized)) return true;
-  if (normalized.length < 3) return true;
+  if (normalized.length < 3 && !/[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]/u.test(normalized)) return true;
   return false;
 }
 
 function looksLikeDescription(line: string): boolean {
+  if (PRICE_REGEX.test(line) || isSectionLine(line) || /\s[-–—]\s/.test(line)) return false;
   const normalized = normalizeText(line);
-  return normalized.includes('avec') || normalized.includes('sauce') || normalized.includes('servi') || normalized.includes('supplement') || normalized.includes('maison') || normalized.includes('choix') || normalized.length > 28;
+  return DESCRIPTION_PREFIX.test(normalized) || /[,;]/.test(normalized);
 }
 
 function inferDescription(fullLine: string, name: string): string {
@@ -141,7 +137,7 @@ function inferDescription(fullLine: string, name: string): string {
 function dedupeItems(items: MenuItem[]): MenuItem[] {
   const seen = new Set<string>();
   return items.filter((item) => {
-    const key = `${item.normalizedName}-${item.price ?? ''}`;
+    const key = `${item.normalizedName}-${item.price ?? ''}-${normalizeText(item.description ?? '')}`;
     if (seen.has(key)) return false;
     seen.add(key);
     return true;

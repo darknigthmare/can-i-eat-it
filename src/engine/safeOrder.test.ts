@@ -38,6 +38,20 @@ function result(name: string, status: AnalysisResult['status'], score: number, i
 }
 
 describe('safeOrder', () => {
+  it('isole les plats de composition inconnue et les allergies du profil actif', () => {
+    const plan = buildSafeOrderPlan({
+      mode: 'single',
+      activeProfile: profile,
+      enabledProfiles: [profile, { ...profile, name: 'Invitée', allergens: ['peanuts'] }],
+      results: [result('Mystère', 'unknown', 10, [])],
+      groupRows: [],
+    });
+    expect(plan.declaredAllergens).toEqual([]);
+    expect(plan.unknownChoices.map((choice) => choice.itemName)).toEqual(['Mystère']);
+    expect(plan.conditionalChoices).toHaveLength(0);
+    expect(plan.shortText.match(/Mystère/g)).toHaveLength(1);
+  });
+
   it('sépare les choix sûrs, modifiables et à éviter', () => {
     const plan = buildSafeOrderPlan({
       mode: 'single',
@@ -55,7 +69,9 @@ describe('safeOrder', () => {
     expect(plan.conditionalChoices[0].itemName).toBe('Tacos poulet fromage');
     expect(plan.conditionalChoices[0].modifications.some((modification) => modification.label.includes('fromage'))).toBe(true);
     expect(plan.avoidChoices[0].itemName).toBe('Pizza jambon fromage');
-    expect(plan.shortText).toContain('commande sûre');
+    expect(plan.shortText).toContain('plan de commande');
+    expect(plan.shortText).toContain('Pizza jambon fromage bloqué');
+    expect(plan.shortText).not.toContain('commande sûre');
     expect(plan.serverScript).toContain('Pouvez-vous');
   });
 

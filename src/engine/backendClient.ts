@@ -1,4 +1,5 @@
-import type { BackendHealth, LearnedDish, PublicDatabaseExport, PublicDishContribution, RestaurantMemory, ScanRecord } from '../types';
+import type { BackendHealth, LearnedDish, PublicDatabaseExport, PublicDishContribution, RestaurantMemory } from '../types';
+import { publicContribution } from './community';
 
 const DEFAULT_BACKEND_URL = 'http://localhost:4177';
 const metaEnv = (import.meta as ImportMeta & { env?: Record<string, string | undefined> }).env;
@@ -38,15 +39,6 @@ export async function deleteRemoteLearnedDish(id: string): Promise<boolean> {
   return Boolean(response?.ok);
 }
 
-export async function pushScanRecord(record: ScanRecord): Promise<boolean> {
-  const response = await request<{ ok: boolean }>('/api/scans', {
-    method: 'POST',
-    body: record,
-    timeoutMs: 2400,
-  }).catch(() => null);
-  return Boolean(response?.ok);
-}
-
 export async function fetchRestaurants(): Promise<RestaurantMemory[]> {
   const response = await request<{ items: RestaurantMemory[] }>('/api/restaurants');
   return response.items ?? [];
@@ -80,7 +72,7 @@ export async function fetchCommunityContributions(status = '', limit = 300): Pro
 export async function pushCommunityContribution(contribution: PublicDishContribution): Promise<PublicDishContribution | null> {
   const response = await request<{ item: PublicDishContribution }>('/api/contributions', {
     method: 'POST',
-    body: contribution,
+    body: publicContribution(contribution),
     timeoutMs: 3200,
   }).catch(() => null);
   return response?.item ?? null;

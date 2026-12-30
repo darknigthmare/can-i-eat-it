@@ -117,6 +117,7 @@ export interface LearnedDish {
   normalizedName: string;
   aliases: string[];
   restaurantName?: string;
+  restaurantId?: string;
   ingredientIds: string[];
   confidence: Confidence;
   notes?: string;
@@ -236,7 +237,7 @@ export interface GroupAnalysisRow {
 export interface ScanRecord {
   id: string;
   createdAt: string;
-  source: 'manual' | 'sample' | 'image-ocr' | 'camera';
+  source: 'manual' | 'sample' | 'image-ocr' | 'pdf' | 'camera';
   imageName?: string;
   rawText: string;
   profile: UserProfile;

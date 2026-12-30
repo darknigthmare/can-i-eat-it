@@ -1,4 +1,5 @@
 import type {
+  AllergenId,
   AnalysisResult,
   Confidence,
   DecisionStatus,
@@ -39,7 +40,12 @@ export interface SafeOrderPlanOptions {
   createdAt?: string;
 }
 
-export function buildSafeOrderPlanFromRecord(record: ScanRecord, fallbackRestaurant?: RestaurantMemory | null): SafeOrderPlan {
+export interface DietaryOrderPlan extends SafeOrderPlan {
+  declaredAllergens?: AllergenId[];
+  selectedNames?: string[];
+}
+
+export function buildSafeOrderPlanFromRecord(record: ScanRecord, fallbackRestaurant?: RestaurantMemory | null): DietaryOrderPlan {
   return buildSafeOrderPlan({
     mode: record.groupRows?.length ? 'group' : 'single',
     restaurant: record.restaurant ?? fallbackRestaurant ?? null,
@@ -51,41 +57,41 @@ export function buildSafeOrderPlanFromRecord(record: ScanRecord, fallbackRestaur
   });
 }
 
-export function buildSafeOrderPlan(options: SafeOrderPlanOptions): SafeOrderPlan {
+export function buildSafeOrderPlan(options: SafeOrderPlanOptions): DietaryOrderPlan {
   const generatedAt = options.createdAt ?? new Date().toISOString();
+  const activeProfiles = options.mode === 'group'
+    ? options.enabledProfiles.filter((profile) => profile.enabled !== false)
+    : [options.activeProfile];
   const choices = options.mode === 'group'
-    ? options.groupRows.map((row) => groupRowToChoice(row, options.enabledProfiles))
+    ? options.groupRows.map((row) => groupRowToChoice(row, activeProfiles))
     : options.results.map((result) => resultToChoice(result, options.activeProfile));
 
   const bestChoices = choices
     .filter((choice) => choice.action === 'order_as_is')
-    .sort(sortChoices)
-    .slice(0, 8);
+    .sort(sortChoices);
 
   const conditionalChoices = choices
-    .filter((choice) => choice.action === 'order_with_changes' || choice.action === 'ask_first')
-    .sort(sortChoices)
-    .slice(0, 10);
+    .filter((choice) => choice.status === 'caution')
+    .sort(sortChoices);
 
   const avoidChoices = choices
     .filter((choice) => choice.action === 'avoid')
-    .sort((a, b) => a.score - b.score || a.itemName.localeCompare(b.itemName, 'fr'))
-    .slice(0, 12);
+    .sort((a, b) => a.score - b.score || a.itemName.localeCompare(b.itemName, 'fr'));
 
   const unknownChoices = choices
     .filter((choice) => choice.status === 'unknown')
-    .sort(sortChoices)
-    .slice(0, 8);
+    .sort(sortChoices);
 
-  const questions = unique(choices.flatMap((choice) => choice.questions)).slice(0, 18);
+  const questions = unique(choices.flatMap((choice) => choice.questions));
   const modifications = mergeModifications(choices.flatMap((choice) => choice.modifications)).slice(0, 14);
 
-  const plan: SafeOrderPlan = {
+  const plan: DietaryOrderPlan = {
     mode: options.mode,
     generatedAt,
     restaurantName: options.restaurant?.name,
     activeProfileName: options.activeProfile.name,
-    profileNames: options.enabledProfiles.map((profile) => profile.name),
+    profileNames: activeProfiles.map((profile) => profile.name),
+    declaredAllergens: unique(activeProfiles.flatMap((profile) => profile.allergens)),
     totalItems: choices.length,
     bestChoices,
     conditionalChoices,
@@ -93,7 +99,7 @@ export function buildSafeOrderPlan(options: SafeOrderPlanOptions): SafeOrderPlan
     unknownChoices,
     questions,
     modifications,
-    safetyWarnings: buildSafetyWarnings(options),
+    safetyWarnings: buildSafetyWarnings(activeProfiles),
     serverScript: '',
     shortText: '',
   };
@@ -105,7 +111,7 @@ export function buildSafeOrderPlan(options: SafeOrderPlanOptions): SafeOrderPlan
 
 export function buildSafeOrderShortText(plan: SafeOrderPlan): string {
   const lines: string[] = [
-    'Can I Eat It — commande sûre',
+    'Can I Eat It — plan de commande',
     `Restaurant : ${plan.restaurantName || 'non renseigné'}`,
     `Mode : ${plan.mode === 'group' ? `groupe (${plan.profileNames.join(', ')})` : plan.activeProfileName}`,
     '',
@@ -113,7 +119,7 @@ export function buildSafeOrderShortText(plan: SafeOrderPlan): string {
 
   if (plan.bestChoices.length) {
     lines.push('## À commander en priorité');
-    for (const choice of plan.bestChoices.slice(0, 6)) {
+    for (const choice of plan.bestChoices) {
       lines.push(`- ${choice.itemName} — ${choice.score}/100 — ${choice.subtitle}`);
     }
     lines.push('');
@@ -121,10 +127,16 @@ export function buildSafeOrderShortText(plan: SafeOrderPlan): string {
 
   if (plan.conditionalChoices.length) {
     lines.push('## Possible avec modification/vérification');
-    for (const choice of plan.conditionalChoices.slice(0, 8)) {
+    for (const choice of plan.conditionalChoices) {
       const mods = choice.modifications.slice(0, 2).map((modification) => modification.label).join(' ; ');
       lines.push(`- ${choice.itemName} — ${labelAction(choice.action)}${mods ? ` — ${mods}` : ''}`);
     }
+    lines.push('');
+  }
+
+  if (plan.unknownChoices.length) {
+    lines.push('## Composition à confirmer');
+    for (const choice of plan.unknownChoices) lines.push(`- ${choice.itemName}`);
     lines.push('');
   }
 
@@ -136,7 +148,7 @@ export function buildSafeOrderShortText(plan: SafeOrderPlan): string {
 
   if (plan.avoidChoices.length) {
     lines.push('## À éviter');
-    for (const choice of plan.avoidChoices.slice(0, 8)) lines.push(`- ${choice.itemName} — ${choice.blockers.slice(0, 2).join(' ; ') || 'incompatible avec le profil'}`);
+    for (const choice of plan.avoidChoices) lines.push(`- ${choice.itemName} — ${choice.blockers.slice(0, 2).join(' ; ') || 'incompatible avec le profil'}`);
   }
 
   return lines.join('\n').trim();
@@ -165,7 +177,7 @@ export function buildSafeOrderServerScript(plan: SafeOrderPlan): string {
 }
 
 function resultToChoice(result: AnalysisResult, profile: UserProfile): SafeOrderChoice {
-  const modifications = collectModificationsFromResults([result], [profile]);
+  const modifications = result.status === 'blocked' ? [] : collectModificationsFromResults([result], [profile]);
   const action = actionForSingleResult(result, modifications);
   const blockers = result.reasons
     .filter((reason) => reason.severity === 'danger')
@@ -189,23 +201,24 @@ function resultToChoice(result: AnalysisResult, profile: UserProfile): SafeOrder
 }
 
 function groupRowToChoice(row: GroupAnalysisRow, profiles: UserProfile[]): SafeOrderChoice {
-  const modifications = collectModificationsFromResults(row.results, profiles);
+  const modifications = row.blockedCount ? [] : collectModificationsFromResults(row.results, profiles);
   const action = actionForGroupRow(row, modifications);
   const blockers = unique(row.results
-    .flatMap((result) => result.reasons.filter((reason) => reason.severity === 'danger').map((reason) => reason.message)))
+    .flatMap((result, index) => result.reasons.filter((reason) => reason.severity === 'danger')
+      .map((reason) => `${profiles[index]?.name ?? 'Profil ' + (index + 1)} · ${reason.message}`)))
     .slice(0, 5);
   const profileBreakdown = row.results.map((result, index) => ({
     profileName: profiles[index]?.name ?? result.safeFor[0] ?? `Profil ${index + 1}`,
     status: result.status,
     score: result.score,
   }));
-  const groupScore = Math.max(0, Math.round((row.safeCount * 100 + row.cautionCount * 52 + row.unknownCount * 24 - row.blockedCount * 30) / Math.max(1, row.results.length)));
+  const groupScore = row.results.length ? Math.min(...row.results.map((result) => result.score)) : 0;
 
   return {
     itemId: row.menuItem.id,
     itemName: row.menuItem.rawName,
-    status: row.aggregateStatus,
-    confidence: bestConfidence(row.results.map((result) => result.confidence)),
+    status: row.blockedCount ? 'blocked' : row.unknownCount ? 'unknown' : row.cautionCount ? 'caution' : row.aggregateStatus,
+    confidence: leastConfidence(row.results.map((result) => result.confidence)),
     score: groupScore,
     action,
     audienceLabel: `${row.safeCount}/${row.results.length} profil(s) OK`,
@@ -228,10 +241,10 @@ function actionForSingleResult(result: AnalysisResult, modifications: SafeOrderM
 }
 
 function actionForGroupRow(row: GroupAnalysisRow, modifications: SafeOrderModification[]): SafeOrderAction {
-  if (row.blockedCount === row.results.length) return 'avoid';
-  if (row.safeCount === row.results.length && row.cautionCount === 0 && row.unknownCount === 0) return 'order_as_is';
-  if (row.safeCount > 0 || modifications.length > 0) return 'order_with_changes';
-  return 'ask_first';
+  if (row.blockedCount > 0) return 'avoid';
+  if (row.results.length === 0 || row.unknownCount > 0) return 'ask_first';
+  if (row.safeCount === row.results.length) return 'order_as_is';
+  return modifications.length ? 'order_with_changes' : 'ask_first';
 }
 
 function collectModificationsFromResults(results: AnalysisResult[], profiles: UserProfile[]): SafeOrderModification[] {
@@ -332,14 +345,14 @@ function subtitleForGroup(row: GroupAnalysisRow, action: SafeOrderAction): strin
   if (action === 'order_as_is') return `OK pour les ${row.results.length} profils.`;
   if (action === 'order_with_changes') return `${row.safeCount}/${row.results.length} OK · ${row.cautionCount} à vérifier · ${row.blockedCount} bloqué(s).`;
   if (action === 'ask_first') return 'À clarifier pour le groupe avant commande.';
-  return 'À éviter : bloqué pour tous les profils du groupe.';
+  return `À éviter en commun. ${row.blockedCount} profil(s) sur ${row.results.length} incompatibles.`;
 }
 
-function bestConfidence(values: Confidence[]): Confidence {
-  if (values.includes('confirmed')) return 'confirmed';
-  if (values.includes('probable')) return 'probable';
+function leastConfidence(values: Confidence[]): Confidence {
+  if (!values.length || values.includes('unknown')) return 'unknown';
   if (values.includes('estimated')) return 'estimated';
-  return 'unknown';
+  if (values.includes('probable')) return 'probable';
+  return 'confirmed';
 }
 
 function sortChoices(a: SafeOrderChoice, b: SafeOrderChoice): number {
@@ -349,15 +362,13 @@ function sortChoices(a: SafeOrderChoice, b: SafeOrderChoice): number {
     || a.itemName.localeCompare(b.itemName, 'fr');
 }
 
-function buildSafetyWarnings(options: SafeOrderPlanOptions): string[] {
-  const warnings = [
-    'Pour une allergie sévère, ne considère jamais une estimation comme une garantie : demande confirmation au restaurant.',
-  ];
-  if (options.activeProfile.strictness === 'strict' || options.enabledProfiles.some((profile) => profile.strictness === 'strict')) {
+function buildSafetyWarnings(profiles: UserProfile[]): string[] {
+  const warnings: string[] = [];
+  if (profiles.some((profile) => profile.strictness === 'strict')) {
     warnings.push('Profil strict détecté : privilégie les plats confirmés et les préparations séparées.');
   }
-  if (options.enabledProfiles.some((profile) => profile.allergens.length > 0)) {
-    warnings.push('Au moins un profil contient une allergie : vérifie aussi la contamination croisée.');
+  if (profiles.some((profile) => profile.allergens.length > 0)) {
+    warnings.push('Allergie déclarée. Confirme les ingrédients, les traces et les conditions de préparation avec le restaurant.');
   }
   return unique(warnings);
 }

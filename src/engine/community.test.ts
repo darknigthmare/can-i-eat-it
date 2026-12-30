@@ -1,5 +1,8 @@
 import { describe, expect, it } from 'vitest';
-import { buildModerationReviews, buildPublicDatabaseExport, contributionIsImportable, contributionToLearnedDish, findContributionDuplicateClusters, isContributionShareable, makeContributionFromLearnedDish, mergeContributionCluster } from './community';
+import { buildModerationReviews, buildPublicDatabaseExport, contributionIsImportable, contributionToLearnedDish, findContributionDuplicateClusters, isContributionShareable, makeContributionFromAnalysis, makeContributionFromLearnedDish, mergeContributionCluster, publicContribution } from './community';
+import { analyzeMenuItems } from './compatibility';
+import { DEFAULT_PROFILE } from '../data/rules';
+import { parseMenuText } from './menuParser';
 import type { LearnedDish } from '../types';
 
 const learnedDish: LearnedDish = {
@@ -33,6 +36,23 @@ describe('community database', () => {
     expect(exportDb.stats.contributions).toBe(1);
     expect(JSON.stringify(exportDb)).not.toContain('allergies personnelles');
     expect(JSON.stringify(exportDb)).not.toContain('profile');
+  });
+
+  it('does not publish private analysis reasons or text from older local queues', () => {
+    const [result] = analyzeMenuItems(parseMenuText('Cheesecake 8€'), { ...DEFAULT_PROFILE, allergens: ['milk'] });
+    const privateText = 'Lina est allergique au lait';
+    result.reasons.push({ severity: 'danger', message: privateText });
+    result.menuItem.description = privateText;
+    result.matchedDish.sourceNotes = [privateText];
+    expect(JSON.stringify(makeContributionFromAnalysis(result))).not.toContain(privateText);
+    const learned = makeContributionFromLearnedDish({ ...learnedDish, notes: privateText, aliases: [privateText] });
+    expect(JSON.stringify(learned)).not.toContain(privateText);
+    const legacy = { ...learned, aliases: [privateText], notes: privateText, sourceLabel: privateText,
+      moderationNotes: privateText, lastSyncError: privateText, profile: privateText };
+    expect(JSON.stringify(publicContribution(legacy))).not.toContain(privateText);
+    expect(JSON.stringify(buildPublicDatabaseExport([legacy]))).not.toContain(privateText);
+    expect(publicContribution(legacy).allergenTags).toContain('milk');
+    expect(contributionIsImportable({ ...learned, status: 'pending_review' })).toBe(false);
   });
 
   it('converts importable public contribution to learned dish', () => {

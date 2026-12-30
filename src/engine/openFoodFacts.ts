@@ -61,6 +61,7 @@ export async function lookupOpenFoodFacts(query: string): Promise<InternetDishLo
   url.searchParams.set('fields', 'product_name,product_name_fr,ingredients_text,ingredients_text_fr,allergens_tags,traces_tags,url');
 
   const response = await fetch(url.toString(), {
+    signal: AbortSignal.timeout(8000),
     headers: {
       Accept: 'application/json',
     },

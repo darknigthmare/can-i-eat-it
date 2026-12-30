@@ -47,13 +47,10 @@ export function makeContributionFromAnalysis(result: AnalysisResult, restaurant?
   return makeContribution({
     dishName: result.menuItem.rawName,
     normalizedDishName: result.menuItem.normalizedName || normalizeText(result.menuItem.rawName),
-    aliases: unique([result.menuItem.normalizedName, result.matchedDish.learnedDish?.aliases.join(', ') ?? ''].filter(Boolean)),
     ingredients: result.matchedDish.ingredients,
     ingredientIds: result.matchedDish.ingredients.map((ingredient) => ingredient.id),
     confidence: result.confidence,
     restaurant,
-    notes: buildContributionNotes(result),
-    sourceLabel: 'Correction/analyse depuis un scan menu Can I Eat It',
   });
 }
 
@@ -65,13 +62,10 @@ export function makeContributionFromLearnedDish(dish: LearnedDish, restaurant?: 
   return makeContribution({
     dishName: dish.name,
     normalizedDishName: dish.normalizedName,
-    aliases: dish.aliases,
     ingredients,
     ingredientIds: dish.ingredientIds,
     confidence: dish.confidence,
     restaurant: restaurant ?? restaurantFromLearnedDish(dish),
-    notes: dish.notes,
-    sourceLabel: 'Correction utilisateur apprise puis partagée',
   });
 }
 
@@ -96,7 +90,7 @@ export function contributionToLearnedDish(contribution: PublicDishContribution):
 }
 
 export function contributionIsImportable(contribution: PublicDishContribution): boolean {
-  return ['community_verified', 'trusted', 'pending_review'].includes(contribution.status)
+  return ['community_verified', 'trusted'].includes(contribution.status)
     && contribution.ingredientIds.some((id) => INGREDIENT_BY_ID.has(id));
 }
 
@@ -104,9 +98,24 @@ export function isContributionShareable(contribution: PublicDishContribution): b
   return Boolean(contribution.dishName.trim()) && contribution.ingredientIds.length > 0;
 }
 
+// Apply this at every sharing boundary, including items queued by older versions
+// whose notes contained personal reasons, source text or moderation history.
+export function publicContribution(item: PublicDishContribution): PublicDishContribution {
+  const { id, kind, status, createdAt, updatedAt, dishName, restaurantName, restaurantCity,
+    restaurantAddress, ingredientIds, sourceType, trustScore, appVersion } = item;
+  const ids = unique(ingredientIds).filter((key) => INGREDIENT_BY_ID.has(key));
+  const dietaryTags = unique(ids.flatMap((key) => INGREDIENT_BY_ID.get(key)?.tags ?? []));
+  return {
+    id, kind, status, createdAt, updatedAt, dishName, normalizedDishName: normalizeText(dishName),
+    aliases: [], restaurantName, restaurantCity, restaurantAddress, ingredientIds: ids,
+    allergenTags: dietaryTags.filter((tag): tag is AllergenId => ALLERGEN_SET.has(tag)),
+    dietaryTags, sourceType, trustScore, appVersion,
+  };
+}
+
 export function buildPublicDatabaseExport(dishes: PublicDishContribution[]): PublicDatabaseExport {
   const publicDishes = dishes
-    .map(sanitizeContribution)
+    .map(publicContribution)
     .filter((item) => item.status !== 'rejected' && item.status !== 'deprecated')
     .sort((a, b) => b.trustScore - a.trustScore || new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime());
 
@@ -152,7 +161,7 @@ export function summarizeContribution(contribution: PublicDishContribution): str
 }
 
 export function downloadPublicDatabaseExport(db: PublicDatabaseExport, filename = 'can-i-eat-it-public-db.json'): void {
-  const blob = new Blob([JSON.stringify(db, null, 2)], { type: 'application/json;charset=utf-8' });
+  const blob = new Blob([JSON.stringify(buildPublicDatabaseExport(db.dishes), null, 2)], { type: 'application/json;charset=utf-8' });
   const url = URL.createObjectURL(blob);
   const link = document.createElement('a');
   link.href = url;
@@ -160,7 +169,7 @@ export function downloadPublicDatabaseExport(db: PublicDatabaseExport, filename 
   document.body.appendChild(link);
   link.click();
   link.remove();
-  URL.revokeObjectURL(url);
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
 export function inspectContributionQuality(contribution: PublicDishContribution, all: PublicDishContribution[] = []): ContributionQualityIssue[] {
@@ -347,13 +356,10 @@ export function applyModerationPatch(contribution: PublicDishContribution, statu
 function makeContribution(input: {
   dishName: string;
   normalizedDishName: string;
-  aliases: string[];
   ingredients: Ingredient[];
   ingredientIds: string[];
   confidence: Confidence;
   restaurant?: RestaurantMemory | null;
-  notes?: string;
-  sourceLabel?: string;
 }): PublicDishContribution {
   const now = new Date().toISOString();
   const ingredientIds = unique(input.ingredientIds).filter((id) => INGREDIENT_BY_ID.has(id));
@@ -369,7 +375,7 @@ function makeContribution(input: {
     updatedAt: now,
     dishName: input.dishName.trim(),
     normalizedDishName: input.normalizedDishName || normalizeText(input.dishName),
-    aliases: unique(input.aliases.flatMap((alias) => alias.split(',')).map((alias) => alias.trim()).filter(Boolean)),
+    aliases: [],
     restaurantName: input.restaurant?.name,
     restaurantCity: input.restaurant?.city,
     restaurantAddress: input.restaurant?.address,
@@ -377,8 +383,6 @@ function makeContribution(input: {
     allergenTags,
     dietaryTags: tags as IngredientTag[],
     sourceType: 'user-correction',
-    sourceLabel: input.sourceLabel,
-    notes: input.notes,
     trustScore,
     appVersion: APP_VERSION,
   });
@@ -466,14 +470,6 @@ function containsPossiblePersonalData(value: string): boolean {
 function makeContributionId(dishName: string, restaurantName?: string): string {
   const stable = normalizeText([restaurantName, dishName].filter(Boolean).join(' ')).replace(/\s+/g, '-').slice(0, 80);
   return `pub-${stable || 'dish'}-${Date.now().toString(36)}-${Math.random().toString(16).slice(2, 8)}`;
-}
-
-function buildContributionNotes(result: AnalysisResult): string {
-  return [
-    result.menuItem.description,
-    result.matchedDish.sourceNotes?.join(' '),
-    result.reasons.slice(0, 4).map((reason) => reason.message).join(' | '),
-  ].filter(Boolean).join('\n');
 }
 
 function restaurantFromLearnedDish(dish: LearnedDish): RestaurantMemory | null {

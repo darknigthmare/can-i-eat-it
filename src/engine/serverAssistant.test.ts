@@ -40,6 +40,54 @@ const basePlan: SafeOrderPlan = {
 };
 
 describe('serverAssistant', () => {
+  it('garde la sélection et la question sur la présure dans les trois textes', () => {
+    const plan = { ...basePlan, selectedNames: ['Pizza du chef'], conditionalChoices: [],
+      questions: ['Le fromage utilise-t-il de la présure animale ?'] };
+    const assistant = buildServerAssistant(plan, { tone: 'polite', language: 'en', urgency: 'standard' });
+    for (const script of [assistant.mainScript, assistant.compactScript, assistant.emergencyScript]) {
+      expect(script.fullText).toContain('Pizza du chef');
+      expect(script.fullText).toContain('animal rennet');
+    }
+    expect(assistant.answerSheet).toContain('Pizza du chef');
+  });
+
+  it('conserve tous les allergènes dans les cinq langues et les versions courtes', () => {
+    const terms = {
+      fr: ['arachides', 'lait', 'fruits à coque'],
+      en: ['peanuts', 'milk', 'tree nuts'],
+      es: ['cacahuetes', 'leche', 'frutos de cáscara'],
+      it: ['arachidi', 'latte', 'frutta a guscio'],
+      de: ['Erdnüsse', 'Milch', 'Schalenfrüchte'],
+    };
+    for (const language of Object.keys(terms) as (keyof typeof terms)[]) {
+      const assistant = buildServerAssistant({ ...basePlan, declaredAllergens: ['peanuts', 'milk', 'nuts'] },
+        { language, tone: 'polite', urgency: 'allergy' });
+      for (const script of [assistant.mainScript, assistant.compactScript, assistant.emergencyScript]) {
+        for (const allergen of terms[language]) expect(script.fullText).toContain(allergen);
+      }
+    }
+  });
+
+  it('ne réutilise pas la réponse pour une autre allergie', () => {
+    const options = { language: 'fr', tone: 'polite', urgency: 'standard' } as const;
+    const first = buildServerAssistant({ ...basePlan, declaredAllergens: ['milk'] }, options);
+    const id = first.questions.find((question) => question.category === 'allergen')!.id;
+    const answers = { [id]: 'confirmed_safe' } as const;
+    const translated = buildServerAssistant({ ...basePlan, declaredAllergens: ['milk'] }, { ...options, language: 'en' }, answers);
+    expect(translated.summary.confirmedSafe).toBe(1);
+    const second = buildServerAssistant({ ...basePlan, declaredAllergens: ['peanuts'] }, options, answers);
+    expect(second.summary.confirmedSafe).toBe(0);
+  });
+
+  it('maintient le blocage de la carte malgré des réponses générales favorables', () => {
+    const plan: SafeOrderPlan = { ...basePlan, totalItems: 1, conditionalChoices: [],
+      avoidChoices: [{ ...basePlan.conditionalChoices[0], status: 'blocked', action: 'avoid' }] };
+    const options = { language: 'fr', tone: 'polite', urgency: 'standard' } as const;
+    const { questions } = buildServerAssistant(plan, options);
+    const answers = Object.fromEntries(questions.map((question) => [question.id, 'confirmed_safe' as const]));
+    expect(buildServerAssistant(plan, options, answers).summary.provisionalStatus).toBe('blocked');
+  });
+
   it('génère un script serveur multilingue basé sur les questions du plan', () => {
     const assistant = buildServerAssistant(basePlan, { tone: 'polite', language: 'en', urgency: 'religious' });
 

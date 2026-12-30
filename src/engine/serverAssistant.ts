@@ -1,5 +1,6 @@
-import type { DecisionStatus, SafeOrderChoice, SafeOrderModification, SafeOrderPlan } from '../types';
-import { normalizeText } from './text';
+import type { DietaryOrderPlan } from './safeOrder';
+import type { AllergenId, DecisionStatus, SafeOrderChoice, SafeOrderModification } from '../types';
+import { includesAny, normalizeText } from './text';
 
 export type ServerAssistantTone = 'polite' | 'short' | 'allergy_urgent' | 'strict_religious';
 export type ServerAssistantLanguage = 'fr' | 'en' | 'es' | 'it' | 'de';
@@ -88,7 +89,7 @@ const CATEGORY_RANK: Record<ServerQuestionCategory, number> = {
 
 const ANSWER_LABELS_FR: Record<ServerAnswerValue, string> = {
   unanswered: 'Non répondu',
-  confirmed_safe: 'Confirmé sûr',
+  confirmed_safe: 'Réponse favorable',
   confirmed_risk: 'Risque confirmé',
   not_possible: 'Modification impossible',
   unknown: 'Le serveur ne sait pas',
@@ -101,6 +102,45 @@ const LANGUAGE_NAMES: Record<ServerAssistantLanguage, string> = {
   it: 'Italiano',
   de: 'Deutsch',
 };
+
+const ALLERGEN_NAMES: Record<ServerAssistantLanguage, Record<AllergenId, string>> = {
+  fr: {
+    gluten: 'gluten', crustaceans: 'crustacés', eggs: 'œufs', fish: 'poisson', peanuts: 'arachides',
+    soy: 'soja', milk: 'lait', nuts: 'fruits à coque', celery: 'céleri', mustard: 'moutarde',
+    sesame: 'sésame', sulphites: 'sulfites', lupin: 'lupin', molluscs: 'mollusques',
+  },
+  en: {
+    gluten: 'gluten', crustaceans: 'crustaceans', eggs: 'eggs', fish: 'fish', peanuts: 'peanuts',
+    soy: 'soy', milk: 'milk', nuts: 'tree nuts', celery: 'celery', mustard: 'mustard',
+    sesame: 'sesame', sulphites: 'sulphites', lupin: 'lupin', molluscs: 'molluscs',
+  },
+  es: {
+    gluten: 'gluten', crustaceans: 'crustáceos', eggs: 'huevos', fish: 'pescado', peanuts: 'cacahuetes',
+    soy: 'soja', milk: 'leche', nuts: 'frutos de cáscara', celery: 'apio', mustard: 'mostaza',
+    sesame: 'sésamo', sulphites: 'sulfitos', lupin: 'altramuces', molluscs: 'moluscos',
+  },
+  it: {
+    gluten: 'glutine', crustaceans: 'crostacei', eggs: 'uova', fish: 'pesce', peanuts: 'arachidi',
+    soy: 'soia', milk: 'latte', nuts: 'frutta a guscio', celery: 'sedano', mustard: 'senape',
+    sesame: 'sesamo', sulphites: 'solfiti', lupin: 'lupini', molluscs: 'molluschi',
+  },
+  de: {
+    gluten: 'Gluten', crustaceans: 'Krebstiere', eggs: 'Eier', fish: 'Fisch', peanuts: 'Erdnüsse',
+    soy: 'Soja', milk: 'Milch', nuts: 'Schalenfrüchte', celery: 'Sellerie', mustard: 'Senf',
+    sesame: 'Sesam', sulphites: 'Sulfite', lupin: 'Lupinen', molluscs: 'Weichtiere',
+  },
+};
+
+function allergyQuestion(allergens: AllergenId[], language: ServerAssistantLanguage): string {
+  const names = new Intl.ListFormat(language, { type: 'disjunction' }).format(allergens.map((id) => ALLERGEN_NAMES[language][id]));
+  return {
+    fr: `En raison d’allergies, pouvez-vous vérifier si le plat ou ses sauces contiennent ces allergènes, même à l’état de traces : ${names} ?`,
+    en: `Because of allergies, could you check whether the dish or sauces contain ${names}, even in traces?`,
+    es: `Por motivos de alergia, ¿puede comprobar si el plato o las salsas contienen ${names}, incluso en trazas?`,
+    it: `Per motivi di allergia, può controllare se il piatto o le salse contengono ${names}, anche in tracce?`,
+    de: `Können Sie wegen Allergien prüfen, ob das Gericht oder die Soßen ${names} enthalten, auch in Spuren?`,
+  }[language];
+}
 
 const CATEGORY_TRANSLATIONS: Record<ServerAssistantLanguage, Record<ServerQuestionCategory, string>> = {
   fr: {
@@ -222,15 +262,25 @@ const OUTRO_LINES: Record<ServerAssistantLanguage, string> = {
 };
 
 export function buildServerAssistant(
-  plan: SafeOrderPlan,
+  plan: DietaryOrderPlan,
   options: ServerAssistantOptions,
   answers: ServerAnswerMap = {},
 ): ServerAssistantBundle {
   const questions = buildServerQuestions(plan, options);
   const summary = summarizeServerAnswers(questions, answers);
-  const mainScript = buildScript('Assistant serveur', questions, options, false);
-  const compactScript = buildScript('Version courte', questions.slice(0, 6), { ...options, tone: 'short' }, false);
-  const emergencyScript = buildScript('Version allergie urgente', prioritizeEmergencyQuestions(questions).slice(0, 8), { ...options, tone: 'allergy_urgent', urgency: 'allergy' }, true);
+  if (plan.totalItems > 0 && plan.avoidChoices.length === plan.totalItems) {
+    summary.provisionalStatus = 'blocked';
+    summary.verdict = 'Tous les plats présentent un conflit. Les réponses générales ne lèvent pas ce blocage.';
+    summary.nextStep = 'Demande une autre option et vérifie sa composition avant de commander.';
+  } else if (summary.provisionalStatus === 'safe' && !plan.bestChoices.length && !plan.conditionalChoices.length) {
+    summary.provisionalStatus = 'caution';
+    summary.verdict = 'La composition reste insuffisamment connue pour proposer un plat.';
+    summary.nextStep = 'Ajoute les ingrédients confirmés par le restaurant et relance l’analyse.';
+  }
+  const subject = plan.selectedNames?.join(', ');
+  const mainScript = buildScript('Assistant serveur', questions, options, false, subject);
+  const compactScript = buildScript('Version courte', questions.slice(0, 6), { ...options, tone: 'short' }, false, subject);
+  const emergencyScript = buildScript('Version allergie urgente', prioritizeEmergencyQuestions(questions).slice(0, 8), { ...options, tone: 'allergy_urgent', urgency: 'allergy' }, true, subject);
   const answerSheet = buildAnswerSheet(plan, questions, answers, summary, options);
 
   return {
@@ -244,7 +294,7 @@ export function buildServerAssistant(
   };
 }
 
-export function buildServerQuestions(plan: SafeOrderPlan, options: ServerAssistantOptions): ServerAssistantQuestion[] {
+export function buildServerQuestions(plan: DietaryOrderPlan, options: ServerAssistantOptions): ServerAssistantQuestion[] {
   const rawQuestions: Array<{ text: string; choice?: SafeOrderChoice; priority?: ServerAssistantQuestion['priority'] }> = [];
 
   for (const question of plan.questions) rawQuestions.push({ text: question, priority: 'medium' });
@@ -277,10 +327,14 @@ export function buildServerQuestions(plan: SafeOrderPlan, options: ServerAssista
   }
 
   const deduped = new Map<ServerQuestionCategory, ServerAssistantQuestion>();
+  // Keep answers when switching language but never carry them to a changed question or menu.
+  const context = [plan.restaurantName, ...plan.profileNames, ...plan.bestChoices.map((choice) => choice.itemId),
+    ...plan.conditionalChoices.map((choice) => choice.itemId), ...plan.avoidChoices.map((choice) => choice.itemId),
+    ...plan.unknownChoices.map((choice) => choice.itemId)].join('|');
   for (const item of rawQuestions) {
-    const category = classifyQuestion(item.text);
+    const category = classifyQuestion(item.text.replace(/“[^”]+”/g, ''));
     const baseText = translateQuestion(item.text, category, options.language);
-    const id = makeQuestionId(category);
+    const id = makeQuestionId(context, category, item.text);
     const existing = deduped.get(category);
     const question: ServerAssistantQuestion = {
       id,
@@ -288,9 +342,20 @@ export function buildServerQuestions(plan: SafeOrderPlan, options: ServerAssista
       text: baseText,
       category,
       priority: item.priority ?? priorityForCategory(category),
-      relatedChoiceName: undefined,
+      relatedChoiceName: item.choice?.itemName,
     };
     if (!existing || priorityScore(question.priority) > priorityScore(existing.priority)) deduped.set(category, question);
+  }
+
+  if (plan.declaredAllergens?.length) {
+    const original = allergyQuestion(plan.declaredAllergens, 'fr');
+    deduped.set('allergen', {
+      id: makeQuestionId(context, 'allergen', original),
+      category: 'allergen',
+      priority: 'high',
+      original,
+      text: allergyQuestion(plan.declaredAllergens, options.language),
+    });
   }
 
   return Array.from(deduped.values())
@@ -309,7 +374,7 @@ export function summarizeServerAnswers(questions: ServerAssistantQuestion[], ans
 
   let provisionalStatus: DecisionStatus = 'safe';
   if (confirmedRisk > 0 || notPossible > 0) provisionalStatus = 'blocked';
-  else if (unknown > 0 || unanswered > 0) provisionalStatus = 'caution';
+  else if (!questions.length || unknown > 0 || unanswered > 0) provisionalStatus = 'caution';
 
   const riskQuestions = questions.filter((question) => {
     const value = answers[question.id] ?? 'unanswered';
@@ -317,16 +382,16 @@ export function summarizeServerAnswers(questions: ServerAssistantQuestion[], ans
   });
 
   const verdict = provisionalStatus === 'blocked'
-    ? 'Réanalyse : ne commande pas ce plat/choix tant que le risque confirmé n’est pas levé.'
+    ? 'Risque confirmé ou modification impossible. Par prudence, ne commande pas le plat concerné.'
     : provisionalStatus === 'caution'
-      ? 'Réanalyse : encore à vérifier. Les réponses ne suffisent pas pour valider comme sûr.'
-      : 'Réanalyse : toutes les réponses cochées sont favorables. Garde quand même la prudence en cas d’allergie sévère.';
+      ? 'Des points restent à vérifier auprès du restaurant.'
+      : 'Toutes les réponses sont favorables. Elles ne garantissent pas l’absence de traces.';
 
   const nextStep = provisionalStatus === 'blocked'
     ? 'Choisis un autre plat ou demande une alternative sans l’ingrédient/procédé bloquant.'
     : provisionalStatus === 'caution'
       ? 'Continue à poser les questions non répondues ou prends un plat plus simple.'
-      : 'Tu peux envisager la commande si le niveau de confiance te convient.';
+      : 'Vérifie que les réponses concernent le plat choisi. Les incompatibilités signalées restent valables.';
 
   return {
     answered,
@@ -351,17 +416,19 @@ export function languageName(language: ServerAssistantLanguage): string {
   return LANGUAGE_NAMES[language];
 }
 
-function buildScript(title: string, questions: ServerAssistantQuestion[], options: ServerAssistantOptions, forceEmergencyOutro: boolean): ServerAssistantScript {
-  const intro = INTRO_LINES[options.language][options.tone];
+function buildScript(title: string, questions: ServerAssistantQuestion[], options: ServerAssistantOptions, forceEmergencyOutro: boolean, subject?: string): ServerAssistantScript {
+  const heading = { fr: 'Plats', en: 'Dishes', it: 'Piatti', es: 'Platos', de: 'Gerichte' }[options.language];
+  const intro = INTRO_LINES[options.language][options.tone] + (subject ? `\n${heading} · ${subject}` : '');
   const outro = forceEmergencyOutro ? emergencyOutro(options.language) : OUTRO_LINES[options.language];
   const lines = questions.map((question) => question.text);
   const fullText = [intro, '', ...lines.map((line) => `- ${line}`), '', outro].join('\n').trim();
   return { title, intro, lines, outro, fullText };
 }
 
-function buildAnswerSheet(plan: SafeOrderPlan, questions: ServerAssistantQuestion[], answers: ServerAnswerMap, summary: ServerAnswerSummary, options: ServerAssistantOptions): string {
+function buildAnswerSheet(plan: DietaryOrderPlan, questions: ServerAssistantQuestion[], answers: ServerAnswerMap, summary: ServerAnswerSummary, options: ServerAssistantOptions): string {
   const lines: string[] = [
-    'Can I Eat It — Assistant serveur V11',
+    'Can I Eat It — Assistant serveur',
+    ...(plan.selectedNames ? ['Sélection · ' + plan.selectedNames.join(', ')] : []),
     `Restaurant : ${plan.restaurantName || 'non renseigné'}`,
     `Langue : ${LANGUAGE_NAMES[options.language]}`,
     `Réponses : ${summary.answered}/${summary.total}`,
@@ -406,6 +473,7 @@ function classifyQuestion(value: string): ServerQuestionCategory {
   if (hasAny(text, ['casher', 'kosher'])) return 'kosher';
   if (hasAny(text, ['porc', 'jambon', 'lardon', 'bacon', 'chorizo'])) return 'pork';
   if (hasAny(text, ['alcool', 'vin', 'biere', 'mirin', 'rhum', 'flambe'])) return 'alcohol';
+  if (hasAny(text, ['presure', 'vegetarien', 'vegan'])) return 'vegan_vegetarian';
   if (hasAny(text, ['gluten', 'ble', 'farine', 'panure', 'pain', 'soja'])) return 'gluten';
   if (hasAny(text, ['lait', 'fromage', 'creme', 'beurre', 'yaourt', 'lactose'])) return 'lactose';
   if (hasAny(text, ['vegan', 'vegetarien', 'viande', 'poisson', 'bouillon animal', 'gelatine', 'presure', 'oeuf'])) return 'vegan_vegetarian';
@@ -425,8 +493,8 @@ function priorityScore(priority: ServerAssistantQuestion['priority']): number {
   return priority === 'high' ? 3 : priority === 'medium' ? 2 : 1;
 }
 
-function makeQuestionId(category: ServerQuestionCategory): string {
-  const source = category;
+function makeQuestionId(context: string, category: ServerQuestionCategory, original: string): string {
+  const source = `${context}|${category}|${original}`;
   let hash = 0;
   for (let index = 0; index < source.length; index += 1) {
     hash = ((hash << 5) - hash + source.charCodeAt(index)) | 0;
@@ -453,5 +521,5 @@ function emergencyOutro(language: ServerAssistantLanguage): string {
 }
 
 function hasAny(text: string, terms: string[]): boolean {
-  return terms.some((term) => text.includes(normalizeText(term)));
+  return includesAny(text, terms).length > 0;
 }

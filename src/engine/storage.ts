@@ -1,5 +1,7 @@
 import { cloneProfile } from '../data/profiles';
-import { DEFAULT_PROFILE, RULE_LABELS } from '../data/rules';
+import { DEFAULT_PROFILE } from '../data/rules';
+import { isValidProfile } from './profileTransfer';
+import { buildPublicDatabaseExport } from './community';
 import type { AppSettings, PublicDatabaseExport, PublicDishContribution, RestaurantMemory, ScanRecord, UserProfile } from '../types';
 
 const PROFILE_KEY = 'can-i-eat-it:profile';
@@ -11,6 +13,73 @@ const ACTIVE_RESTAURANT_KEY = 'can-i-eat-it:active-restaurant:v5';
 const COMMUNITY_QUEUE_KEY = 'can-i-eat-it:community-queue:v7';
 const PUBLIC_DB_CACHE_KEY = 'can-i-eat-it:public-db-cache:v7';
 const ONBOARDING_KEY = 'can-i-eat-it:onboarding:v1';
+
+// Keep unsaved changes for this session if the browser blocks storage or runs out of space.
+const unsaved = new Map<string, string | null>();
+const damaged = new Set<string>();
+let inaccessible = false;
+
+export function getStorageWarning(): string {
+  if (inaccessible || unsaved.size) {
+    return 'Stockage indisponible ou plein. Certaines modifications restent temporaires. Exporte tes profils avant de fermer cette page.';
+  }
+  if (damaged.size) return 'Certaines données locales sont illisibles. Vérifie ton profil et tes allergies avant toute analyse.';
+  return '';
+}
+
+function read(key: string): string | null {
+  if (unsaved.has(key)) return unsaved.get(key) ?? null;
+  try {
+    return localStorage.getItem(key);
+  } catch {
+    inaccessible = true;
+    return null;
+  }
+}
+
+function write(key: string, value: string | null): boolean {
+  try {
+    if (value === null) localStorage.removeItem(key);
+    else localStorage.setItem(key, value);
+    unsaved.delete(key);
+    damaged.delete(key);
+    return true;
+  } catch {
+    unsaved.set(key, value);
+    return false;
+  }
+}
+
+export function saveLocalList(key: string, items: unknown[]): boolean {
+  return write(key, JSON.stringify(items));
+}
+
+export function loadLocalList<T>(key: string, migrate: (item: Partial<T> | null) => T | null): T[] {
+  const raw = read(key);
+  if (raw === null) return [];
+  let items: unknown;
+  try {
+    items = JSON.parse(raw);
+  } catch {
+    damaged.add(key);
+    return [];
+  }
+  if (!Array.isArray(items)) {
+    damaged.add(key);
+    return [];
+  }
+  const valid: T[] = [];
+  for (const item of items) {
+    try {
+      const clean = migrate(item);
+      if (clean) valid.push(clean);
+      else damaged.add(key);
+    } catch {
+      damaged.add(key);
+    }
+  }
+  return valid;
+}
 
 export const DEFAULT_SETTINGS: AppSettings = {
   mode: 'single',
@@ -40,70 +109,71 @@ export function saveProfile(profile: UserProfile): void {
     : [nextProfile, ...profiles];
 
   saveProfiles(next);
-  localStorage.setItem(PROFILE_KEY, JSON.stringify(nextProfile));
 }
 
 export function loadProfiles(): UserProfile[] {
-  const raw = localStorage.getItem(PROFILES_KEY);
-  if (raw) {
+  const profiles = loadLocalList(PROFILES_KEY, migrateProfile);
+  if (profiles.length) {
+    const ids = new Set<string>();
+    for (const profile of profiles) {
+      if (!profile.id || ids.has(profile.id)) profile.id = newProfileId();
+      ids.add(profile.id);
+    }
+    return profiles;
+  }
+  const legacy = read(PROFILE_KEY);
+  if (legacy && read(PROFILES_KEY) === null) {
     try {
-      const parsed = JSON.parse(raw) as UserProfile[];
-      if (Array.isArray(parsed) && parsed.length > 0) {
-        return parsed.map(migrateProfile);
+      const profile = migrateProfile(JSON.parse(legacy));
+      if (profile) {
+        saveProfiles([profile]);
+        return [profile];
       }
+      damaged.add(PROFILE_KEY);
     } catch {
-      // ignore and fallback
+      damaged.add(PROFILE_KEY);
     }
   }
-
-  const legacy = localStorage.getItem(PROFILE_KEY);
-  if (legacy) {
-    try {
-      const parsed = migrateProfile(JSON.parse(legacy) as UserProfile);
-      const migrated = [parsed];
-      saveProfiles(migrated);
-      return migrated;
-    } catch {
-      // ignore and fallback
-    }
-  }
-
-  const defaults = [cloneProfile(DEFAULT_PROFILE)];
-  saveProfiles(defaults);
-  return defaults;
+  return [cloneProfile(DEFAULT_PROFILE)];
 }
 
 export function saveProfiles(profiles: UserProfile[]): void {
-  localStorage.setItem(PROFILES_KEY, JSON.stringify(profiles.map(migrateProfile)));
+  if (!profiles.length || !profiles.every(isValidProfile)) {
+    damaged.add(PROFILES_KEY);
+    return;
+  }
+  if (saveLocalList(PROFILES_KEY, profiles) && read(PROFILE_KEY) !== null) write(PROFILE_KEY, null);
 }
 
 export function loadSettings(): AppSettings {
-  const raw = localStorage.getItem(SETTINGS_KEY);
-  if (!raw) return DEFAULT_SETTINGS;
+  const raw = read(SETTINGS_KEY);
+  const settings = { ...DEFAULT_SETTINGS, enabledProfileIds: [...DEFAULT_SETTINGS.enabledProfileIds] };
+  if (!raw) return settings;
   try {
-    return { ...DEFAULT_SETTINGS, ...JSON.parse(raw) } as AppSettings;
+    const value = JSON.parse(raw);
+    if (value.mode === 'group') settings.mode = 'group';
+    if (typeof value.activeProfileId === 'string') settings.activeProfileId = value.activeProfileId;
+    if (Array.isArray(value.enabledProfileIds)) settings.enabledProfileIds = value.enabledProfileIds.filter(isString);
+    if (['all', 'safe', 'blocked', 'caution', 'unknown'].includes(value.statusFilter)) settings.statusFilter = value.statusFilter;
+    if (['smart', 'recent', 'safe', 'name'].includes(value.restaurantSort)) settings.restaurantSort = value.restaurantSort;
+    settings.riskFirst = value.riskFirst === true;
+    settings.restaurantOnlyFavorites = value.restaurantOnlyFavorites === true;
+    for (const field of ['resultSearch', 'restaurantSearch', 'restaurantCityFilter'] as const) {
+      if (typeof value[field] === 'string') settings[field] = value[field];
+    }
   } catch {
-    return DEFAULT_SETTINGS;
+    damaged.add(SETTINGS_KEY);
   }
+  return settings;
 }
 
 export function saveSettings(settings: AppSettings): void {
-  localStorage.setItem(SETTINGS_KEY, JSON.stringify(settings));
+  write(SETTINGS_KEY, JSON.stringify(settings));
 }
 
 
 export function loadRestaurants(): RestaurantMemory[] {
-  const raw = localStorage.getItem(RESTAURANTS_KEY);
-  if (!raw) return [];
-
-  try {
-    const restaurants = JSON.parse(raw) as RestaurantMemory[];
-    return Array.isArray(restaurants)
-      ? restaurants.map(migrateRestaurant).filter((item): item is RestaurantMemory => Boolean(item))
-      : [];
-  } catch {
-    return [];
-  }
+  return loadLocalList(RESTAURANTS_KEY, migrateRestaurant);
 }
 
 export function saveRestaurants(restaurants: RestaurantMemory[]): void {
@@ -112,7 +182,7 @@ export function saveRestaurants(restaurants: RestaurantMemory[]): void {
     .filter((item): item is RestaurantMemory => Boolean(item))
     .sort((a, b) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime())
     .slice(0, 300);
-  localStorage.setItem(RESTAURANTS_KEY, JSON.stringify(clean));
+  saveLocalList(RESTAURANTS_KEY, clean);
 }
 
 export function upsertRestaurantMemory(restaurant: RestaurantMemory): RestaurantMemory[] {
@@ -151,27 +221,16 @@ export function removeRestaurantMemory(id: string): RestaurantMemory[] {
 }
 
 export function loadActiveRestaurantId(): string {
-  return localStorage.getItem(ACTIVE_RESTAURANT_KEY) || '';
+  return read(ACTIVE_RESTAURANT_KEY) || '';
 }
 
 export function saveActiveRestaurantId(id: string): void {
-  if (id) localStorage.setItem(ACTIVE_RESTAURANT_KEY, id);
-  else localStorage.removeItem(ACTIVE_RESTAURANT_KEY);
+  write(ACTIVE_RESTAURANT_KEY, id || null);
 }
 
 
 export function loadCommunityQueue(): PublicDishContribution[] {
-  const raw = localStorage.getItem(COMMUNITY_QUEUE_KEY);
-  if (!raw) return [];
-
-  try {
-    const items = JSON.parse(raw) as PublicDishContribution[];
-    return Array.isArray(items)
-      ? items.map(migrateContribution).filter((item): item is PublicDishContribution => Boolean(item))
-      : [];
-  } catch {
-    return [];
-  }
+  return loadLocalList(COMMUNITY_QUEUE_KEY, migrateContribution);
 }
 
 export function saveCommunityQueue(items: PublicDishContribution[]): void {
@@ -180,7 +239,7 @@ export function saveCommunityQueue(items: PublicDishContribution[]): void {
     .filter((item): item is PublicDishContribution => Boolean(item))
     .sort((a, b) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime())
     .slice(0, 800);
-  localStorage.setItem(COMMUNITY_QUEUE_KEY, JSON.stringify(clean));
+  saveLocalList(COMMUNITY_QUEUE_KEY, clean);
 }
 
 export function enqueueCommunityContribution(item: PublicDishContribution): PublicDishContribution[] {
@@ -209,43 +268,52 @@ export function removeCommunityContribution(id: string): PublicDishContribution[
 }
 
 export function clearCommunityQueue(): void {
-  localStorage.removeItem(COMMUNITY_QUEUE_KEY);
+  write(COMMUNITY_QUEUE_KEY, null);
 }
 
 export function loadCachedPublicDatabase(): PublicDatabaseExport | null {
-  const raw = localStorage.getItem(PUBLIC_DB_CACHE_KEY);
+  const raw = read(PUBLIC_DB_CACHE_KEY);
   if (!raw) return null;
   try {
     const parsed = JSON.parse(raw) as PublicDatabaseExport;
-    return parsed?.schemaVersion === 1 && Array.isArray(parsed.dishes) ? parsed : null;
+    if (parsed?.schemaVersion !== 1 || !Array.isArray(parsed.dishes)) return null;
+    const dishes = parsed.dishes.map(migrateContribution).filter((item): item is PublicDishContribution => Boolean(item));
+    const db = buildPublicDatabaseExport(dishes);
+    if (typeof parsed.exportedAt === 'string') db.exportedAt = parsed.exportedAt;
+    return db;
   } catch {
+    damaged.add(PUBLIC_DB_CACHE_KEY);
     return null;
   }
 }
 
 export function saveCachedPublicDatabase(db: PublicDatabaseExport): void {
-  localStorage.setItem(PUBLIC_DB_CACHE_KEY, JSON.stringify(db));
+  write(PUBLIC_DB_CACHE_KEY, JSON.stringify(db));
 }
 
 export function loadHistory(): ScanRecord[] {
-  const raw = localStorage.getItem(HISTORY_KEY);
-  if (!raw) return [];
-
-  try {
-    const records = JSON.parse(raw) as ScanRecord[];
-    return Array.isArray(records) ? records : [];
-  } catch {
-    return [];
-  }
+  const records = loadLocalList(HISTORY_KEY, migrateScan);
+  const ids = new Set<string>();
+  return records.filter(({ id }) => {
+    if (ids.has(id)) return false;
+    ids.add(id);
+    return true;
+  });
 }
 
 export function saveScanRecord(record: ScanRecord): void {
-  const records = [record, ...loadHistory()].slice(0, 80);
-  localStorage.setItem(HISTORY_KEY, JSON.stringify(records));
+  const records = [record, ...loadHistory().filter(({ id }) => id !== record.id)].slice(0, 80);
+  saveLocalList(HISTORY_KEY, records);
+}
+
+export function removeScanRecord(id: string): ScanRecord[] {
+  const remaining = loadHistory().filter((record) => record.id !== id);
+  saveLocalList(HISTORY_KEY, remaining);
+  return remaining;
 }
 
 export function clearHistory(): void {
-  localStorage.removeItem(HISTORY_KEY);
+  write(HISTORY_KEY, null);
 }
 
 export function resetProfile(): UserProfile {
@@ -262,25 +330,63 @@ export function resetAllProfiles(): UserProfile[] {
 }
 
 export function shouldShowOnboarding(): boolean {
-  const state = localStorage.getItem(ONBOARDING_KEY);
+  const state = read(ONBOARDING_KEY);
   if (state === 'done') return false;
   if (state === 'pending') return true;
 
-  const hasExistingProfiles = Boolean(localStorage.getItem(PROFILES_KEY) || localStorage.getItem(PROFILE_KEY));
-  localStorage.setItem(ONBOARDING_KEY, hasExistingProfiles ? 'done' : 'pending');
+  const hasExistingProfiles = Boolean(read(PROFILES_KEY) || read(PROFILE_KEY));
+  write(ONBOARDING_KEY, hasExistingProfiles ? 'done' : 'pending');
   return !hasExistingProfiles;
 }
 
 export function completeOnboarding(): void {
-  localStorage.setItem(ONBOARDING_KEY, 'done');
+  write(ONBOARDING_KEY, 'done');
 }
 
-export function clearAllLocalData(): void {
-  const keys = Object.keys(localStorage).filter((key) => key.startsWith('can-i-eat-it:'));
-  for (const key of keys) localStorage.removeItem(key);
+export function clearAllLocalData(): boolean {
+  unsaved.clear();
+  damaged.clear();
+  try {
+    const keys = Object.keys(localStorage).filter((key) => key.startsWith('can-i-eat-it:'));
+    for (const key of keys) localStorage.removeItem(key);
+    inaccessible = false;
+    return true;
+  } catch {
+    inaccessible = true;
+    return false;
+  }
 }
 
 
+
+function isString(value: unknown): value is string {
+  return typeof value === 'string';
+}
+
+function migrateScan(record: Partial<ScanRecord> | null): ScanRecord | null {
+  if (!record || !isString(record.id) || !/^[\w.-]+$/.test(record.id) || !isString(record.rawText)
+    || !isString(record.createdAt) || !Number.isFinite(Date.parse(record.createdAt))
+    || !Array.isArray(record.results) || !record.results.every((result) => result?.menuItem && isString(result.menuItem.rawName))) {
+    return null;
+  }
+  const profile = migrateProfile(record.profile);
+  if (!profile) return null;
+  const groupRows = Array.isArray(record.groupRows) && record.groupRows.every((row) => row?.menuItem && Array.isArray(row.results))
+    ? record.groupRows : undefined;
+  return {
+    id: record.id,
+    createdAt: record.createdAt,
+    source: record.source && ['manual', 'sample', 'image-ocr', 'pdf', 'camera'].includes(record.source) ? record.source : 'manual',
+    imageName: isString(record.imageName) ? record.imageName : undefined,
+    rawText: record.rawText,
+    profile,
+    profiles: Array.isArray(record.profiles) ? record.profiles.filter(isValidProfile) : undefined,
+    restaurant: migrateRestaurant(record.restaurant) ?? undefined,
+    results: record.results,
+    groupRows,
+    notes: Array.isArray(record.notes) ? record.notes.filter(isString) : undefined,
+  };
+}
 
 function migrateContribution(value: Partial<PublicDishContribution> | null | undefined): PublicDishContribution | null {
   if (!value) return null;
@@ -288,18 +394,18 @@ function migrateContribution(value: Partial<PublicDishContribution> | null | und
   if (!dishName) return null;
   const now = new Date().toISOString();
   return {
-    id: value.id || `contribution-${Date.now()}-${Math.random().toString(16).slice(2)}`,
+    id: isString(value.id) && value.id || `contribution-${Date.now()}-${Math.random().toString(16).slice(2)}`,
     kind: value.kind || 'dish-correction',
     status: value.status || 'queued',
     createdAt: value.createdAt || now,
     updatedAt: value.updatedAt || now,
     dishName,
-    normalizedDishName: value.normalizedDishName || normalizeRestaurantText(dishName),
-    aliases: Array.isArray(value.aliases) ? value.aliases.filter(Boolean) : [],
+    normalizedDishName: isString(value.normalizedDishName) && value.normalizedDishName || normalizeRestaurantText(dishName),
+    aliases: Array.isArray(value.aliases) ? value.aliases.filter(isString) : [],
     restaurantName: value.restaurantName?.trim() || undefined,
     restaurantCity: value.restaurantCity?.trim() || undefined,
     restaurantAddress: value.restaurantAddress?.trim() || undefined,
-    ingredientIds: Array.isArray(value.ingredientIds) ? Array.from(new Set(value.ingredientIds.filter(Boolean))) : [],
+    ingredientIds: Array.isArray(value.ingredientIds) ? Array.from(new Set(value.ingredientIds.filter(isString))) : [],
     allergenTags: Array.isArray(value.allergenTags) ? Array.from(new Set(value.allergenTags.filter(Boolean))) : [],
     dietaryTags: Array.isArray(value.dietaryTags) ? Array.from(new Set(value.dietaryTags.filter(Boolean))) : [],
     sourceType: value.sourceType || 'user-correction',
@@ -318,10 +424,10 @@ function migrateRestaurant(value: Partial<RestaurantMemory> | null | undefined):
   if (!value) return null;
   const name = value.name?.trim();
   if (!name) return null;
-  const normalizedName = value.normalizedName || normalizeRestaurantText(name);
+  const normalizedName = isString(value.normalizedName) && value.normalizedName || normalizeRestaurantText(name);
   if (!normalizedName) return null;
   return {
-    id: value.id || `restaurant-${Date.now()}-${Math.random().toString(16).slice(2)}`,
+    id: isString(value.id) && value.id || `restaurant-${Date.now()}-${Math.random().toString(16).slice(2)}`,
     name,
     normalizedName,
     address: value.address?.trim() || undefined,
@@ -344,18 +450,12 @@ function normalizeRestaurantText(value: string): string {
     .trim();
 }
 
-function migrateProfile(profile: UserProfile): UserProfile {
-  return {
-    ...cloneProfile(DEFAULT_PROFILE),
-    ...profile,
-    id: profile.id ?? `profile-${Math.random().toString(16).slice(2)}`,
-    rules: Array.isArray(profile.rules)
-      ? profile.rules.filter((rule) => Object.prototype.hasOwnProperty.call(RULE_LABELS, rule))
-      : [],
-    allergens: Array.isArray(profile.allergens) ? profile.allergens : [],
-    intolerances: Array.isArray(profile.intolerances) ? profile.intolerances : [],
-    customForbiddenTerms: Array.isArray(profile.customForbiddenTerms) ? profile.customForbiddenTerms : [],
-    customCautionTerms: Array.isArray(profile.customCautionTerms) ? profile.customCautionTerms : [],
-    enabled: profile.enabled ?? true,
-  };
+function newProfileId(): string {
+  return `profile-${crypto.randomUUID?.() ?? Math.random().toString(16).slice(2)}`;
+}
+
+function migrateProfile(profile: Partial<UserProfile> | null | undefined): UserProfile | null {
+  if (!profile || !isString(profile.name)) return null;
+  const migrated = { ...cloneProfile(DEFAULT_PROFILE), ...profile, id: profile.id || newProfileId() };
+  return isValidProfile(migrated) ? migrated : null;
 }

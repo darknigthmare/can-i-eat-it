@@ -1,16 +1,20 @@
 import './styles.css';
-import { SAMPLE_MENUS } from './data/dishes';
+import { selectionControl, selectionPanel, subtotal } from './selection';
+import { examples } from './data/examples';
+import { renderReader, renderExamples, renderPreferences, type MenuInput } from './scanner';
+import { icon, type IconName, escapeHtml, announce } from './ui';
+import { downloadProfiles, importProfiles } from './engine/profileTransfer';
 import { EU_MAJOR_ALLERGENS } from './data/ingredients';
 import { DEFAULT_PROFILE, RULE_DESCRIPTIONS, RULE_LABELS, STRICTNESS_LABELS } from './data/rules';
 import { analyzeMenuForGroup, analyzeMenuItems, sortGroupRowsByRisk, sortResultsByRisk } from './engine/compatibility';
-import { captureMenuPhoto, isNativeCameraAvailable } from './engine/camera';
-import { deleteRemoteLearnedDish, fetchCommunityContributions, fetchLearnedDishes, fetchPublicDatabase, fetchRestaurants, isBackendConfigured, pingBackend, pushCommunityContribution, pushLearnedDish, pushRestaurantMemory, pushScanRecord, searchRestaurantsRemote, updateContributionStatus } from './engine/backendClient';
+import { takePhoto, showDialog, editPreferences, toggleDiet } from './dialogs';
+import { fetchCommunityContributions, fetchLearnedDishes, fetchPublicDatabase, fetchRestaurants, isBackendConfigured, pingBackend, pushCommunityContribution, pushLearnedDish, pushRestaurantMemory, searchRestaurantsRemote, updateContributionStatus } from './engine/backendClient';
 import { buildQuestionSheet, downloadScanAsJson } from './engine/export';
 import { applyModerationPatch, buildModerationReviews, buildModerationSummary, buildPublicDatabaseExport, contributionIsImportable, contributionToLearnedDish, downloadPublicDatabaseExport, findContributionDuplicateClusters, isContributionShareable, makeContributionFromAnalysis, makeContributionFromLearnedDish, mergeContributionCluster, summarizeContribution } from './engine/community';
 import { buildGroupSuggestions, buildOrderPlanText, buildSingleSuggestions } from './engine/recommendations';
 import { buildSafeOrderPlanFromRecord } from './engine/safeOrder';
 import { answerValueLabel, buildServerAssistant, languageName, type ServerAnswerMap, type ServerAnswerValue, type ServerAssistantLanguage, type ServerAssistantTone, type ServerAssistantUrgency } from './engine/serverAssistant';
-import { buildKnownMenuText, buildRestaurantInsight, markRestaurantVisit, searchRestaurantInsights, toggleRestaurantFavorite } from './engine/restaurantIntelligence';
+import { buildKnownMenuText, buildRestaurantCandidates, buildRestaurantInsight, markRestaurantVisit, searchRestaurantInsights, toggleRestaurantFavorite } from './engine/restaurantIntelligence';
 import { getIngredientById, getIngredientRiskLevel, getLearnedDishes, importLearnedDishes, ingredientDisplayLabel, learnedDishToCsv, removeLearnedDish, searchIngredients, upsertLearnedDish } from './engine/learning';
 import { lookupOpenFoodFacts } from './engine/openFoodFacts';
 import { fileToImagePreview, readMenuImageAdvanced } from './engine/ocr';
@@ -22,7 +26,8 @@ import {
   clearAllLocalData,
   clearCommunityQueue,
   clearHistory,
-  completeOnboarding,
+  removeScanRecord,
+  getStorageWarning,
   DEFAULT_SETTINGS,
   enqueueCommunityContribution,
   importRestaurants,
@@ -38,15 +43,13 @@ import {
   saveActiveRestaurantId,
   saveCachedPublicDatabase,
   saveCommunityQueue,
-  saveProfile,
   saveProfiles,
   saveScanRecord,
   saveSettings,
-  shouldShowOnboarding,
   updateCommunityContribution,
   upsertRestaurantMemory,
 } from './engine/storage';
-import type { AllergenId, AnalysisResult, AppSettings, BackendHealth, ContributionDuplicateCluster, ContributionStatus, DecisionStatus, GroupAnalysisRow, Ingredient, LearnedDish, ModerationReview, OcrAdvancedReport, PublicDatabaseExport, PublicDishContribution, RestaurantMemory, RuleId, SafeOrderChoice, SafeOrderModification, SafeOrderPlan, ScanRecord, Strictness, UserProfile } from './types';
+import type { AllergenId, AnalysisResult, AppSettings, ContributionDuplicateCluster, ContributionStatus, DecisionStatus, GroupAnalysisRow, Ingredient, LearnedDish, ModerationReview, OcrAdvancedReport, PublicDatabaseExport, PublicDishContribution, RestaurantMemory, RuleId, SafeOrderChoice, SafeOrderModification, ScanRecord, Strictness, UserProfile } from './types';
 import { normalizeText } from './engine/text';
 
 const appRoot = document.querySelector<HTMLDivElement>('#app');
@@ -89,15 +92,22 @@ const rules = Object.keys(RULE_LABELS) as RuleId[];
 const dietRules = rules;
 const allergens = EU_MAJOR_ALLERGENS.map((item) => item.id);
 
-let onboardingRequired = shouldShowOnboarding();
-let onboardingStep = 0;
+let readerTab: MenuInput = 'photo';
+let examplesExpanded = false;
+let reading = false;
+let readingProgress = 0;
+let readError = '';
+let translationOpen = false;
+let diagnosticOpen = false;
+let profileTransferStatus = '';
 let profiles: UserProfile[] = loadProfiles();
 let settings: AppSettings = normalizeSettings(loadSettings());
 let history = loadHistory();
-let currentRecord: ScanRecord | null = history[0] ?? null;
-let menuText = currentRecord?.rawText ?? '';
-let results: AnalysisResult[] = currentRecord?.results ?? [];
-let groupRows: GroupAnalysisRow[] = currentRecord?.groupRows ?? [];
+let currentRecord: ScanRecord | null = null;
+let menuText = '';
+const selectedIds = new Set<string>();
+let results: AnalysisResult[] = [];
+let groupRows: GroupAnalysisRow[] = [];
 let imagePreview = '';
 let selectedImageName = '';
 let selectedImageFile: File | null = null;
@@ -107,7 +117,7 @@ let ocrZoneDraft = '';
 let translationReport: MenuTranslationReport | null = null;
 let translationSourceLanguage: MenuTranslationLanguage = 'auto';
 let translationStatus = '';
-let activeSource: ScanRecord['source'] = currentRecord?.source ?? 'manual';
+let activeSource: ScanRecord['source'] = 'manual';
 let offLookups: Record<string, string> = {};
 let learnedDishes: LearnedDish[] = getLearnedDishes();
 let restaurantMemories: RestaurantMemory[] = loadRestaurants();
@@ -117,8 +127,6 @@ let restaurantRemoteMatches: RestaurantMemory[] = [];
 let orderPlanStatus = '';
 const backendConfigured = isBackendConfigured();
 const moderationEnabled = backendConfigured && ['localhost', '127.0.0.1'].includes(window.location.hostname);
-let backendHealth: BackendHealth | null = null;
-let backendStatus = backendConfigured ? 'Service de synchronisation non vérifié' : 'Données conservées sur cet appareil';
 let syncStatus = '';
 let learningDraft: LearningDraft | null = null;
 let learningModalWasOpen = false;
@@ -140,76 +148,64 @@ let serverAssistantStatus = '';
 type AppView = 'scanner' | 'results' | 'restaurants' | 'community' | 'profile';
 type ProfileTab = 'identity' | 'diet' | 'allergies' | 'intolerances' | 'personal' | 'corrections' | 'history' | 'privacy';
 
-const APP_VIEWS: { id: AppView; label: string; title: string; description: string }[] = [
-  { id: 'scanner', label: 'Scanner', title: 'Scanner un menu', description: 'Prends une photo ou colle le texte du menu, puis lance l’analyse.' },
-  { id: 'results', label: 'Résultats', title: 'Choisir sans hésiter', description: 'Retrouve les plats compatibles, les risques et les questions à poser.' },
-  { id: 'restaurants', label: 'Restaurants', title: 'Mes restaurants', description: 'Mémorise les bonnes adresses et retrouve les menus déjà analysés.' },
-  { id: 'community', label: 'Communauté', title: 'Base communautaire', description: 'Partage des corrections anonymisées et améliore la qualité des données.' },
-  { id: 'profile', label: 'Profil', title: 'Mon profil alimentaire', description: 'Gère tes règles, allergies, préférences, historique et corrections.' },
+const APP_VIEWS: { id: AppView; glyph: IconName; label: string; title: string; description: string }[] = [
+  { id: 'scanner', glyph: 'ScanLine', label: 'Scanner', title: 'Scanner un menu', description: 'Découvre les plats qui correspondent à ton profil alimentaire.' },
+  { id: 'results', glyph: 'ClipboardList', label: 'Résultats', title: 'Résultats', description: 'Compare les plats et prépare tes questions pour le restaurant.' },
+  { id: 'restaurants', glyph: 'Store', label: 'Restaurants', title: 'Mes restaurants', description: 'Retrouve tes bonnes adresses et leurs plats connus.' },
+  { id: 'community', glyph: 'UsersRound', label: 'Communauté', title: 'Communauté', description: 'Partage tes corrections ou consulte les contributions vérifiées.' },
+  { id: 'profile', glyph: 'UserRound', label: 'Profil', title: 'Mon profil alimentaire', description: 'Tes préférences sont enregistrées automatiquement sur cet appareil.' },
 ];
 
 registerServiceWorker();
 
-function escapeHtml(value: string): string {
-  return value
-    .replaceAll('&', '&amp;')
-    .replaceAll('<', '&lt;')
-    .replaceAll('>', '&gt;')
-    .replaceAll('"', '&quot;')
-    .replaceAll("'", '&#039;');
+function renderMode() {
+  return `<div class="segmented" role="group" aria-label="Mode d’analyse">
+    <button aria-pressed="${settings.mode === 'single'}" data-action="set-mode" data-mode="single">${icon('UserRound',18)}Solo</button>
+    <button aria-pressed="${settings.mode === 'group'}" data-action="set-mode" data-mode="group">${icon('UsersRound',19)}Groupe</button>
+  </div>`;
 }
 
 function render() {
-  if (onboardingRequired) {
-    renderOnboarding();
-    return;
-  }
-
   const activeProfile = getActiveProfile();
   const displayedResults = filterResults(settings.riskFirst ? sortResultsByRisk(results) : results);
   const displayedGroupRows = filterGroupRows(settings.riskFirst ? sortGroupRowsByRisk(groupRows) : groupRows);
-  const stats = settings.mode === 'group' ? buildGroupStats(displayedGroupRows) : buildStats(displayedResults);
+  const stats = settings.mode === 'group' ? buildGroupStats(groupRows) : buildStats(results);
   const view = getAppView();
   const viewMeta = APP_VIEWS.find((item) => item.id === view) ?? APP_VIEWS[0];
 
+  const historyView = view === 'profile' && getProfileTab() === 'history';
+  const warning = getStorageWarning();
+  document.title = (historyView ? 'Historique' : viewMeta.title) + ' · Can I Eat It?';
   app.innerHTML = `
     <a class="skip-link" href="#main-content">Aller au contenu principal</a>
-    <div class="app-shell">
-      <header class="app-header">
-        <a class="brand" href="#/scanner" aria-label="Can I Eat It, scanner un menu">
-          <span class="brand__mark">CIEI</span>
-          <span><strong>Can I Eat It</strong><small>Décider simplement</small></span>
+    <header class="app-header">
+      <div class="topbar">
+        <a class="brand" href="#/scanner" aria-label="Can I Eat It, accueil">
+          <img src="/icon.svg" width="43" height="43" alt=""><span>Can I Eat It<span>?</span></span>
         </a>
-        <nav class="desktop-nav" aria-label="Navigation principale">
-          ${renderNavigation(view)}
-        </nav>
-        <a class="profile-shortcut" href="#/profile" aria-label="Ouvrir le profil ${escapeHtml(activeProfile.name)}">
-          <span class="profile-shortcut__avatar">${escapeHtml(profileInitial(activeProfile))}</span>
-          <span><small>Profil actif</small><strong>${escapeHtml(activeProfile.name)}</strong></span>
-        </a>
-      </header>
-
-      <main class="screen-shell" id="main-content">
-        <header class="screen-heading">
-          <div>
-            <p class="eyebrow">${escapeHtml(viewMeta.label)}</p>
-            <h1>${escapeHtml(viewMeta.title)}</h1>
-            <p>${escapeHtml(viewMeta.description)}</p>
-          </div>
-          <div class="screen-status" title="${escapeHtml(backendStatus)}" role="status" aria-live="polite">
-            <span class="backend-dot ${backendHealth?.ok ? 'backend-dot--online' : backendConfigured ? 'backend-dot--offline' : 'backend-dot--local'}"></span>
-            <span>${backendHealth?.ok ? 'Synchronisé' : backendConfigured ? 'Service hors ligne' : 'Données locales'}</span>
-          </div>
-        </header>
-
-        ${renderActiveView(view, activeProfile, displayedResults, displayedGroupRows, stats)}
-      </main>
-
-      <nav class="mobile-nav" aria-label="Navigation mobile">
-        ${renderNavigation(view, true)}
-      </nav>
-      ${learningDraft ? renderLearningModal(learningDraft) : ''}
-    </div>
+        <nav class="desktop-nav" aria-label="Navigation principale">${renderNavigation(view)}</nav>
+        <div class="account">
+          <a class="icon-btn history-link ${historyView ? 'active' : ''}" href="#/profile/history" aria-label="Historique" title="Historique">${icon('History',22)}</a>
+          <button class="profile-shortcut" data-action="profiles" aria-haspopup="dialog">
+            <span class="avatar">${icon('UserRound',21)}</span>
+            <span>${escapeHtml(activeProfile.name)}</span>${icon('ChevronDown', 16)}
+          </button>
+        </div>
+      </div>
+    </header>
+    <main class="screen-shell" id="main-content">
+      <div class="screen-heading heading--${view}">
+        <div>
+          <h1>${historyView ? 'Mon historique' : viewMeta.title}${view==='scanner' ? `<svg aria-hidden="true" class="accents" viewBox="0 0 38 38"><path d="M5 15 9 2M14 21 29 9M18 29 34 27" stroke="currentColor" stroke-width="4.8" stroke-linecap="round"/></svg>` : ''}</h1>
+          <p>${historyView ? 'Rouvre un menu pour le vérifier avec tes profils actuels.' : viewMeta.description}</p>
+        </div>
+        ${view==='scanner' ? renderMode() : view === 'results' && currentRecord ? `<button class="ghost" data-action="new-scan">${icon('ScanLine')} Nouveau scan</button>` : ''}
+      </div>
+      ${warning ? `<p class="error" role="status">${escapeHtml(warning)}</p>` : ''}
+      ${renderActiveView(view, activeProfile, displayedResults, displayedGroupRows, stats)}
+    </main>
+    <nav class="mobile-nav" aria-label="Navigation mobile">${renderNavigation(view, true)}</nav>
+    ${learningDraft ? renderLearningModal(learningDraft) : ''}
   `;
 
   const shouldFocusLearningModal = Boolean(learningDraft) && !learningModalWasOpen;
@@ -217,66 +213,6 @@ function render() {
   if (shouldFocusLearningModal) {
     window.requestAnimationFrame(() => document.querySelector<HTMLElement>('#learningDialog')?.focus());
   }
-}
-
-function renderOnboarding(): void {
-  const profile = getActiveProfile();
-  const steps = ['Profil', 'Alimentation', 'Allergies', 'Intolérances'];
-  const stepContent = [
-    `
-      <div class="onboarding-copy">
-        <p class="eyebrow">Bienvenue</p>
-        <h1>Configure ton profil alimentaire</h1>
-        <p>Ces informations servent à classer les plats. Tu pourras les modifier à tout moment.</p>
-      </div>
-      <label class="field"><span>Nom du profil</span><input id="profileName" type="text" value="${escapeHtml(profile.name)}" autocomplete="name" /></label>
-      <label class="field">
-        <span>Niveau de prudence</span>
-        <select id="strictness">
-          ${(['relaxed', 'normal', 'strict'] as Strictness[]).map((level) => `<option value="${level}" ${profile.strictness === level ? 'selected' : ''}>${STRICTNESS_LABELS[level]}</option>`).join('')}
-        </select>
-      </label>
-      <div class="notice"><strong>Allergie sévère</strong><span>Le restaurant reste la source à confirmer avant de commander.</span></div>
-    `,
-    `
-      <div class="onboarding-copy"><p class="eyebrow">Alimentation</p><h1>Quelles règles appliquer ?</h1><p>Sélectionne uniquement celles qui changent réellement tes choix.</p></div>
-      <div class="check-grid check-grid--compact">
-        ${dietRules.map((rule) => renderCheckbox('rule', rule, RULE_LABELS[rule], profile.rules.includes(rule), RULE_DESCRIPTIONS[rule], false)).join('')}
-      </div>
-    `,
-    `
-      <div class="onboarding-copy"><p class="eyebrow">Sécurité</p><h1>As-tu des allergies ?</h1><p>Une allergie détectée bloque le plat.</p></div>
-      <div class="check-grid check-grid--compact">
-        ${EU_MAJOR_ALLERGENS.map((allergen) => renderCheckbox('allergen', allergen.id, allergen.label, profile.allergens.includes(allergen.id), allergen.examples, false)).join('')}
-      </div>
-    `,
-    `
-      <div class="onboarding-copy"><p class="eyebrow">Sensibilités</p><h1>As-tu des intolérances ?</h1><p>Elles déclenchent une vérification adaptée au niveau de prudence.</p></div>
-      <div class="check-grid check-grid--compact">
-        ${EU_MAJOR_ALLERGENS.map((allergen) => renderCheckbox('intolerance', allergen.id, allergen.label, profile.intolerances.includes(allergen.id), allergen.examples, false)).join('')}
-      </div>
-    `,
-  ][onboardingStep];
-
-  app.innerHTML = `
-    <div class="onboarding-shell">
-      <header class="onboarding-header">
-        <span class="brand">
-          <span class="brand__mark">CIEI</span>
-          <span><strong>Can I Eat It</strong><small>Configuration initiale</small></span>
-        </span>
-        <span class="onboarding-step">Étape ${onboardingStep + 1} sur ${steps.length} · ${steps[onboardingStep]}</span>
-      </header>
-      <main class="onboarding-main">
-        <div class="onboarding-progress" aria-hidden="true"><span style="width:${((onboardingStep + 1) / steps.length) * 100}%"></span></div>
-        <section class="onboarding-panel">${stepContent}</section>
-        <div class="onboarding-actions">
-          ${onboardingStep ? '<button class="ghost" data-action="onboarding-back">Retour</button>' : '<button class="ghost" data-action="onboarding-skip">Continuer sans restriction</button>'}
-          <button class="primary" data-action="${onboardingStep === steps.length - 1 ? 'onboarding-finish' : 'onboarding-next'}">${onboardingStep === steps.length - 1 ? 'Terminer' : 'Continuer'}</button>
-        </div>
-      </main>
-    </div>
-  `;
 }
 
 function getAppView(): AppView {
@@ -295,15 +231,12 @@ function navigateToView(view: AppView): void {
 }
 
 function renderNavigation(activeView: AppView, compact = false): string {
-  return APP_VIEWS.map((item) => `
-    <a href="#/${item.id}" class="nav-link ${item.id === activeView ? 'nav-link--active' : ''}" ${item.id === activeView ? 'aria-current="page"' : ''}>
-      <span>${escapeHtml(compact && item.id === 'restaurants' ? 'Adresses' : item.label)}</span>
+  return APP_VIEWS.filter(item => compact || item.id !== 'profile').map((item) => `
+    <a href="#/${item.id}" class="nav-link" ${item.id === activeView ? 'aria-current="page"' : ''}>
+      ${icon(item.glyph, compact ? 22 : 19)}
+      <span>${compact && item.id === 'restaurants' ? 'Adresses' : compact && item.id === 'community' ? 'Partage' : item.label}</span>
     </a>
   `).join('');
-}
-
-function profileInitial(profile: UserProfile): string {
-  return profile.name.trim().charAt(0).toUpperCase() || 'P';
 }
 
 function renderActiveView(
@@ -321,88 +254,25 @@ function renderActiveView(
 }
 
 function renderScannerScreen(activeProfile: UserProfile): string {
-  const profileRules = activeProfile.rules.map((rule) => RULE_LABELS[rule]);
-  const profileAlerts = activeProfile.allergens.map((allergen) => EU_MAJOR_ALLERGENS.find((item) => item.id === allergen)?.label).filter(Boolean) as string[];
-  const profileTags = [...profileRules, ...profileAlerts].slice(0, 5);
-
   return `
     <div class="scan-layout">
-      <section class="card scanner-card scanner-card--focused">
-        <div class="card__header">
-          <div>
-            <p class="eyebrow">Étape 1 sur 2</p>
-            <h2>Ajouter le menu</h2>
-          </div>
-          <span class="pill">${sourceLabel(activeSource)}</span>
-        </div>
-
-        <label class="drop-zone drop-zone--primary">
-          <input id="imageInput" type="file" accept="image/*" capture="environment" />
-          <strong>Prendre ou importer une photo</strong>
-          <small>${selectedImageName ? escapeHtml(selectedImageName) : 'Le texte du menu sera extrait automatiquement.'}</small>
-        </label>
-
-        <div class="actions scan-photo-actions">
-          ${isNativeCameraAvailable() ? '<button class="ghost" data-action="capture-camera">Ouvrir la caméra</button>' : ''}
-          <button class="ghost" data-action="run-ocr" ${selectedImageFile ? '' : 'disabled'}>Extraire le texte</button>
-          <span class="status-line" role="status" aria-live="polite">${escapeHtml(ocrStatus)}</span>
-        </div>
-
-        ${imagePreview ? `<div class="image-preview"><img src="${imagePreview}" alt="Photo du menu importée" /></div>` : ''}
-
-        <label class="field menu-field">
-          <span>Texte du menu</span>
-          <textarea id="menuText" rows="12" spellcheck="false" placeholder="Colle ici le texte du menu…">${escapeHtml(menuText)}</textarea>
-        </label>
-
-        <div class="scan-submit">
-          <div>
-            <strong>Prêt à vérifier ce menu ?</strong>
-            <span>L’analyse utilise le profil ${escapeHtml(activeProfile.name)}.</span>
-          </div>
-          <button class="primary primary--large" data-action="analyze">Analyser le menu</button>
-        </div>
-      </section>
-
-      <aside class="scan-sidebar">
-        <section class="card active-profile-card">
-          <div class="active-profile-card__top">
-            <span class="profile-shortcut__avatar">${escapeHtml(profileInitial(activeProfile))}</span>
-            <div><small>Analyse avec</small><strong>${escapeHtml(activeProfile.name)}</strong></div>
-          </div>
-          <div class="segmented" role="tablist" aria-label="Mode d'analyse">
-            <button class="segment ${settings.mode === 'single' ? 'segment--active' : ''}" role="tab" aria-selected="${settings.mode === 'single'}" data-action="set-mode" data-mode="single">Solo</button>
-            <button class="segment ${settings.mode === 'group' ? 'segment--active' : ''}" role="tab" aria-selected="${settings.mode === 'group'}" data-action="set-mode" data-mode="group">Groupe</button>
-          </div>
-          ${settings.mode === 'group' ? renderGroupProfilePicker() : `
-            <div class="profile-tag-list">
-              ${profileTags.length ? profileTags.map((tag) => `<span>${escapeHtml(tag)}</span>`).join('') : '<span>Aucune règle active</span>'}
-            </div>
-          `}
-          <a class="secondary-link" href="#/profile">Modifier mon profil</a>
-        </section>
-
-        <section class="card sample-card">
-          <div class="card__header card__header--compact">
-            <div><p class="eyebrow">Essayer rapidement</p><h2>Menus exemples</h2></div>
-          </div>
-          <div class="sample-list">
-            ${SAMPLE_MENUS.map((sample) => `<button class="sample-button" data-action="sample" data-sample-id="${sample.id}"><span>${escapeHtml(sample.name)}</span><small>Charger cet exemple</small></button>`).join('')}
-          </div>
-        </section>
-      </aside>
+      ${renderReader({tab:readerTab, menu:menuText, busy:reading, status:ocrStatus, progress:readingProgress,
+        error: readError, filename:selectedImageName, preview:imagePreview, restaurant:getActiveRestaurant()?.name})}
+      ${renderPreferences(activeProfile, settings.mode === 'group' ? renderGroupProfilePicker() : '', profiles.length > 1)}
     </div>
-
-    <section class="scan-tools" aria-label="Outils de lecture du menu">
-      <details class="tool-drawer" ${ocrReport ? 'open' : ''}>
-        <summary><span><strong>Outils OCR avancés</strong><small>Nettoyer une photo difficile ou isoler une zone douteuse.</small></span><em>Ouvrir</em></summary>
-        ${renderAdvancedOcrPanel()}
-      </details>
-      <details class="tool-drawer" ${translationReport ? 'open' : ''}>
-        <summary><span><strong>Traduire un menu étranger</strong><small>Détecter la langue et enrichir les ingrédients avant l’analyse.</small></span><em>Ouvrir</em></summary>
-        ${renderMenuTranslationPanel()}
-      </details>
-    </section>
+    ${readerTab === 'text' && !reading ? `
+      <section class="scan-tools" aria-label="Outils de lecture du menu">
+        <details class="tool-drawer" id="translation" ${translationOpen ? 'open' : ''}>
+          <summary>${icon('Languages')}Traduction du menu ${icon('ChevronDown')}</summary>
+          ${renderMenuTranslationPanel()}
+        </details>
+        <details class="tool-drawer" id="diagnostic" ${diagnosticOpen ? 'open' : ''}>
+          <summary>${icon('ScanText')}Vérification et nettoyage du texte ${icon('ChevronDown')}</summary>
+          ${renderAdvancedOcrPanel()}
+        </details>
+      </section>` : ''}
+    ${renderExamples(examplesExpanded, reading)}
+    <p class="safety-note">${icon('Info',16)} En cas d’allergie, confirme les ingrédients et les risques de contamination avec le restaurant.</p>
   `;
 }
 
@@ -410,7 +280,7 @@ function renderResultsScreen(displayedResults: AnalysisResult[], displayedGroupR
   if (!currentRecord) {
     return `
       <section class="card empty-screen">
-        <p class="eyebrow">Aucune analyse en cours</p>
+        <img class="mascot" alt="" src="/tomate.webp" />
         <h2>Commence par scanner un menu</h2>
         <p>Les plats compatibles, les alertes et les questions à poser apparaîtront ici.</p>
         <a class="primary primary-link" href="#/scanner">Scanner un menu</a>
@@ -421,16 +291,24 @@ function renderResultsScreen(displayedResults: AnalysisResult[], displayedGroupR
   const activeTab = getResultsTab();
 
   return `
-    <section class="result-summary" aria-label="Résumé de l'analyse">
-      <div class="score score--safe"><strong>${stats.safe}</strong><span>Compatibles</span></div>
-      <div class="score score--caution"><strong>${stats.caution}</strong><span>À vérifier</span></div>
-      <div class="score score--blocked"><strong>${stats.blocked}</strong><span>À éviter</span></div>
-      <div class="score score--unknown"><strong>${stats.unknown}</strong><span>Inconnus</span></div>
+    <div class="summary-context">
+      <button class="text-btn" data-action="profiles">${icon(settings.mode === 'group' ? 'UsersRound' : 'UserRound')}
+      ${getEnabledProfiles().map(p => escapeHtml(p.name)).join(' · ')} ${icon('ChevronDown', 15)}</button>
+      ${currentRecord.restaurant ? `<span>${icon('MapPin', 16)}${escapeHtml(currentRecord.restaurant.name)}</span>` : ''}
+      <button class="text-btn" data-action="edit-menu">${icon('Pencil',16)} Modifier le menu</button>
+    </div>
+    ${getEnabledProfiles().some(p => !(p.rules.length || p.allergens.length || p.intolerances.length || p.customForbiddenTerms.length || p.customCautionTerms.length)) ? `
+      <div class="notice">${icon('Info')}<span>${settings.mode === 'group' ? 'Au moins un profil n’a aucune restriction.' : 'Aucune restriction renseignée.'} <a href="#/profile/allergies">Vérifie ton profil et tes allergies</a> avant de te fier aux résultats.</span></div>` : ''}
+    <section class="result-summary" aria-label="Filtrer les résultats">
+      ${([['safe','CircleCheck','Compatibles'],['caution','TriangleAlert','À vérifier'],['blocked','CircleX','À éviter'],['unknown','CircleHelp','Inconnus']] as const).map(([id,glyph,label]) =>
+        `<button class="score score--${id}" data-action="filter-status" data-status="${id}" aria-pressed="${activeTab==='dishes' && settings.statusFilter===id}">${icon(glyph,22)}<strong>${stats[id]}</strong><span>${label}</span></button>`).join('')}
     </section>
-    <nav class="section-tabs" aria-label="Vues des résultats">
-      <a href="#/results/summary" class="section-tab ${activeTab === 'summary' ? 'section-tab--active' : ''}" ${activeTab === 'summary' ? 'aria-current="page"' : ''}>Résumé</a>
-      <a href="#/results/dishes" class="section-tab ${activeTab === 'dishes' ? 'section-tab--active' : ''}" ${activeTab === 'dishes' ? 'aria-current="page"' : ''}>Tous les plats</a>
-      <a href="#/results/assistant" class="section-tab ${activeTab === 'assistant' ? 'section-tab--active' : ''}" ${activeTab === 'assistant' ? 'aria-current="page"' : ''}>Assistant serveur</a>
+    ${results.length >= 80 ? '<p class="notice">Limite de 80 plats atteinte. Vérifie la fin de la carte et analyse la suite séparément.</p>' : ''}
+    ${selectionPanel(getSelection(), activeTab !== 'assistant')}
+    <nav class="section-tabs results-tabs" aria-label="Vues des résultats">
+      <a href="#/results/summary" class="section-tab ${activeTab === 'summary' ? 'section-tab--active' : ''}" ${activeTab === 'summary' ? 'aria-current="page"' : ''}>${icon('HandPlatter',18)} <span class="long-label">Plan de commande</span><span class="short-label">Plan</span></a>
+      <a href="#/results/dishes" class="section-tab ${activeTab === 'dishes' ? 'section-tab--active' : ''}" ${activeTab === 'dishes' ? 'aria-current="page"' : ''}>${icon('ClipboardList',18)} <span class="long-label">Tous les plats</span><span class="short-label">Plats</span></a>
+      <a href="#/results/assistant" class="section-tab ${activeTab === 'assistant' ? 'section-tab--active' : ''}" ${activeTab === 'assistant' ? 'aria-current="page"' : ''}>${icon('MessageCircle',18)} <span class="long-label">Assistant serveur</span><span class="short-label">Assistant</span></a>
     </nav>
     <div class="screen-stack result-tab-panel">
       ${activeTab === 'dishes'
@@ -444,22 +322,28 @@ function renderResultsScreen(displayedResults: AnalysisResult[], displayedGroupR
 
 function getResultsTab(): 'summary' | 'dishes' | 'assistant' {
   const tab = window.location.hash.replace(/^#\/?/, '').split('/')[1];
-  return tab === 'dishes' || tab === 'assistant' ? tab : 'summary';
+  return tab === 'summary' || tab === 'assistant' ? tab : 'dishes';
 }
 
 function renderResultsPanel(displayedResults: AnalysisResult[], displayedGroupRows: GroupAnalysisRow[]): string {
+  const count = settings.mode === 'group' ? displayedGroupRows.length : displayedResults.length;
   return `
     <section class="results-panel">
       <div class="card__header card__header--wrap">
         <div>
-          <p class="eyebrow">Analyse détaillée</p>
-          <h2>${settings.mode === 'group' ? `${displayedGroupRows.length} plat(s) · ${getEnabledProfiles().length} profil(s)` : `${displayedResults.length} plat(s) analysé(s)`}</h2>
+          <h2>${count} plat${count > 1 ? 's' : ''}</h2>
+          <p class="select-tip">${icon('Bookmark',15)} Sélectionne les plats qui t’intéressent.</p>
         </div>
         <div class="toolbar">
+          <label class="toggle"><input id="riskFirst" type="checkbox" ${settings.riskFirst ? 'checked' : ''}> Risques en premier</label>
+          ${settings.statusFilter !== 'all' ? '<button class="text-btn mobile-clear" data-action="clear-filters">Voir tous les plats</button>' : ''}
           <select id="statusFilter" aria-label="Filtrer par statut">${renderStatusOptions(settings.statusFilter)}</select>
-          <input id="resultSearch" type="search" value="${escapeHtml(settings.resultSearch)}" placeholder="Rechercher un plat…" />
+          <input id="resultSearch" type="search" aria-label="Rechercher un plat" value="${escapeHtml(settings.resultSearch)}" placeholder="Rechercher un plat…" />
         </div>
       </div>
+      ${settings.mode === 'group'
+        ? (displayedGroupRows.length ? `<div class="group-list">${displayedGroupRows.map(renderGroupRowCard).join('')}</div>` : renderEmptyResults())
+        : (displayedResults.length ? `<div class="result-list">${displayedResults.map(renderResultCard).join('')}</div>` : renderEmptyResults())}
       <details class="compact-action-drawer">
         <summary>Exporter ou recommencer</summary>
         <div class="actions">
@@ -468,9 +352,6 @@ function renderResultsPanel(displayedResults: AnalysisResult[], displayedGroupRo
           <button class="ghost danger-action" data-action="clear-results">Nouvelle analyse</button>
         </div>
       </details>
-      ${settings.mode === 'group'
-        ? (displayedGroupRows.length ? `<div class="group-list">${displayedGroupRows.map(renderGroupRowCard).join('')}</div>` : renderEmptyResults())
-        : (displayedResults.length ? `<div class="result-list">${displayedResults.map(renderResultCard).join('')}</div>` : renderEmptyResults())}
     </section>
   `;
 }
@@ -557,8 +438,16 @@ function renderProfileTabContent(tab: ProfileTab, profile: UserProfile): string 
       <div class="card__header"><div><p class="eyebrow">Confidentialité</p><h2 id="profile-panel-title">Données sur cet appareil</h2></div></div>
       <div class="privacy-notice">
         <strong>Stockage local non chiffré</strong>
-        <span>Les profils, allergies, historiques et corrections sont enregistrés dans le stockage de ce navigateur. Ils ne sont pas envoyés tant qu’aucun service de synchronisation n’est configuré.</span>
+        <span>Les profils, allergies, historiques et corrections sont enregistrés dans le stockage de ce navigateur. Tes scans restent ici. Seuls les restaurants, les corrections ou les contributions que tu choisis de synchroniser sont envoyés. La recherche Open Food Facts transmet le nom du plat à ce service. L’effacement ne concerne que cet appareil.</span>
       </div>
+      <h3>Sauvegarde des profils</h3>
+      <p class="muted">Le fichier JSON contient les préférences et allergies en clair. L’import conserve tes profils existants.</p>
+      <input type="file" id="profileFile" accept=".json,application/json" hidden>
+      <div class="actions">
+        <button class="ghost" data-action="export-profiles">${icon('Download')}Exporter mes profils</button>
+        <button class="ghost" data-action="import-profiles">${icon('FileUp')}Importer des profils</button>
+      </div>
+      ${profileTransferStatus ? `<p role="status" class="sync-status">${escapeHtml(profileTransferStatus)}</p>` : ''}
       <p class="muted">Toute personne ayant accès à cette session de navigateur peut potentiellement consulter ces données. Évite un appareil partagé pour un profil sensible.</p>
       <div class="actions">
         <button class="ghost danger-action" data-action="reset-profiles">Réinitialiser les profils</button>
@@ -588,6 +477,7 @@ function renderProfileTabContent(tab: ProfileTab, profile: UserProfile): string 
         ${(['relaxed', 'normal', 'strict'] as Strictness[]).map((level) => `<option value="${level}" ${profile.strictness === level ? 'selected' : ''}>${STRICTNESS_LABELS[level]}</option>`).join('')}
       </select>
     </label>
+    <div class="actions"><a class="primary" href="#/scanner">Retour au scanner ${icon("ArrowRight")}</a></div>
     <div class="profile-mode">
       <h3>Mode d’analyse</h3>
       <div class="segmented" role="tablist" aria-label="Mode d'analyse">
@@ -605,10 +495,10 @@ function renderHistoryCard(embedded = false): string {
   return `
     <${tag} class="${embedded ? 'embedded-profile-panel' : 'card'} history-card">
       <div class="card__header">
-        <div><p class="eyebrow">Historique</p><h2 id="${embedded ? 'profile-panel-title' : 'history-card-title'}">${history.length} scan(s)</h2></div>
+        <div><p class="eyebrow">Historique</p><h2 id="${embedded ? 'profile-panel-title' : 'history-card-title'}">${history.length} scan${history.length > 1 ? 's' : ''}</h2></div>
         <button class="ghost danger-action" data-action="clear-history" ${history.length ? '' : 'disabled'}>Effacer</button>
       </div>
-      ${history.length ? `<div class="history-list">${history.slice(0, 12).map(renderHistoryItem).join('')}</div>` : '<p class="muted">Tes prochaines analyses apparaîtront ici pour être consultées à nouveau.</p>'}
+      ${history.length ? `<div class="history-list">${history.map(renderHistoryItem).join('')}</div>` : '<p class="muted">Tes prochaines analyses apparaîtront ici pour être consultées à nouveau.</p>'}
     </${tag}>
   `;
 }
@@ -618,15 +508,15 @@ function renderMemoryCard(embedded = false): string {
   return `
     <${tag} class="${embedded ? 'embedded-profile-panel' : 'card'} memory-card">
       <div class="card__header card__header--wrap">
-        <div><p class="eyebrow">Mémoire personnelle</p><h2>${learnedDishes.length} correction(s)</h2></div>
+        <div><p class="eyebrow">Mémoire personnelle</p><h2>${learnedDishes.length} correction${learnedDishes.length > 1 ? 's' : ''}</h2></div>
         ${backendConfigured ? `<div class="actions">
           <button class="ghost" data-action="refresh-backend">Tester la synchro</button>
           <button class="ghost" data-action="sync-backend">Synchroniser</button>
         </div>` : ''}
       </div>
-      <p class="muted">Les corrections apprises passent avant les estimations générales pour tes prochains scans.</p>
+      <p class="muted">Une correction liée à une adresse sert pour ses prochains menus. Les nouveaux ingrédients lus sur la carte restent pris en compte.</p>
       ${syncStatus ? `<p class="sync-status" role="status" aria-live="polite">${escapeHtml(syncStatus)}</p>` : ''}
-      ${learnedDishes.length ? `<div class="memory-list">${learnedDishes.slice(0, 12).map(renderLearnedDishItem).join('')}</div>` : '<p class="muted">Aucune correction apprise pour le moment.</p>'}
+      ${learnedDishes.length ? `<div class="memory-list">${learnedDishes.map(renderLearnedDishItem).join('')}</div>` : '<p class="muted">Aucune correction apprise pour le moment.</p>'}
     </${tag}>
   `;
 }
@@ -664,7 +554,7 @@ function renderAdvancedOcrPanel(): string {
           <button class="ghost" data-action="build-ocr-report">Diagnostic OCR</button>
           <button class="ghost" data-action="auto-correct-ocr">Nettoyer texte</button>
           <button class="ghost" data-action="extract-ocr-zone">Isoler zone douteuse</button>
-          <button class="ghost" data-action="use-ocr-preview" ${report?.correctedTextPreview ? '' : 'disabled'}>Appliquer preview</button>
+          <button class="ghost" data-action="use-ocr-preview" ${report?.correctedTextPreview ? '' : 'disabled'}>Appliquer l’aperçu</button>
         </div>
       </div>
 
@@ -711,7 +601,7 @@ function renderAdvancedOcrPanel(): string {
 
       ${report?.correctedTextPreview && report.correctedTextPreview !== menuText ? `
         <details class="ocr-details">
-          <summary>Preview texte nettoyé</summary>
+          <summary>Aperçu du texte nettoyé</summary>
           <pre class="ocr-preview-text">${escapeHtml(report.correctedTextPreview.slice(0, 3500))}</pre>
         </details>
       ` : ''}
@@ -735,7 +625,7 @@ function renderMenuTranslationPanel(): string {
       <div class="card__header card__header--wrap">
         <div>
           <p class="eyebrow">Traduction du menu</p>
-          <h2>Menu étranger → texte exploitable par l’analyse</h2>
+          <h2>Traduire les ingrédients en français</h2>
           <p class="muted">Détecte anglais, espagnol, italien, allemand, japonais, turc et arabe. Le nom original reste visible, mais les ingrédients traduits sont ajoutés pour le moteur alimentaire.</p>
         </div>
         <div class="toolbar">
@@ -744,7 +634,7 @@ function renderMenuTranslationPanel(): string {
           </select>
           <button class="ghost" data-action="build-translation-report">Traduire menu</button>
           <button class="ghost" data-action="apply-translation" ${report ? '' : 'disabled'}>Appliquer au texte</button>
-          <button class="primary" data-action="translate-analyze" ${report ? '' : ''}>Traduire + analyser</button>
+          <button class="primary" data-action="translate-analyze">Traduire + analyser</button>
         </div>
       </div>
 
@@ -785,7 +675,7 @@ function renderMenuTranslationPanel(): string {
         </details>
 
         <details class="translation-details">
-          <summary>Texte enrichi appliquable à l’analyse</summary>
+          <summary>Texte enrichi applicable à l’analyse</summary>
           <pre class="translation-preview-text">${escapeHtml(report.analysisText.slice(0, 4500))}</pre>
           <div class="actions">
             <button class="ghost" data-action="copy-translated-menu">Copier texte enrichi</button>
@@ -880,10 +770,10 @@ function renderSafeOrderMode(): string {
       <div class="safe-order-layout">
         <div class="safe-order-column safe-order-column--best">
           <div class="safe-order-column__title">
-            <strong>À commander en priorité</strong>
+            <strong>Sans conflit détecté</strong>
             <span>${plan.bestChoices.length ? 'choix les plus simples' : 'aucun plat vert'}</span>
           </div>
-          ${plan.bestChoices.length ? plan.bestChoices.slice(0, 3).map(renderSafeOrderChoice).join('') : '<p class="muted">Aucun plat n’est assez clair pour être commandé tel quel. Regarde les choix à modifier/vérifier.</p>'}
+          ${plan.bestChoices.length ? plan.bestChoices.map(renderSafeOrderChoice).join('') : '<p class="muted">Aucun plat n’est assez clair pour être commandé tel quel. Regarde les choix à modifier/vérifier.</p>'}
         </div>
 
         <div class="safe-order-column safe-order-column--conditional">
@@ -892,8 +782,8 @@ function renderSafeOrderMode(): string {
             <span>modifications et confirmations</span>
           </div>
           ${plan.conditionalChoices.length || plan.unknownChoices.length
-            ? [...plan.conditionalChoices, ...plan.unknownChoices].slice(0, 4).map(renderSafeOrderChoice).join('')
-            : '<p class="muted">Aucun plat orange/inconnu à traiter.</p>'}
+            ? [...plan.conditionalChoices, ...plan.unknownChoices].map(renderSafeOrderChoice).join('')
+            : '<p class="muted">Aucune vérification supplémentaire signalée.</p>'}
         </div>
 
         <div class="safe-order-column safe-order-column--avoid">
@@ -901,7 +791,7 @@ function renderSafeOrderMode(): string {
             <strong>À éviter</strong>
             <span>risque incompatible</span>
           </div>
-          ${plan.avoidChoices.length ? plan.avoidChoices.slice(0, 4).map(renderSafeOrderChoice).join('') : '<p class="muted">Aucun plat bloqué dans ce scan.</p>'}
+          ${plan.avoidChoices.length ? plan.avoidChoices.map(renderSafeOrderChoice).join('') : '<p class="muted">Aucun plat à éviter dans cette liste.</p>'}
         </div>
       </div>
 
@@ -917,18 +807,27 @@ function renderSafeOrderMode(): string {
   `;
 }
 
-function getCurrentSafeOrderPlan(): SafeOrderPlan | null {
+function getSelection() {
+  const rows = settings.mode === 'group' ? groupRows : results;
+  return rows.filter(row => selectedIds.has(row.menuItem.id))
+    .map(row => ({ menuItem: row.menuItem, status: 'aggregateStatus' in row ? row.aggregateStatus : row.status }));
+}
+
+function getCurrentSafeOrderPlan() {
   if (!currentRecord || (results.length === 0 && groupRows.length === 0)) return null;
-  const restaurant = getActiveRestaurant() ?? currentRecord.restaurant ?? null;
+  const restaurant = currentRecord.restaurant ?? null;
   const record: ScanRecord = {
     ...currentRecord,
     profile: getActiveProfile(),
     profiles: getEnabledProfiles(),
     restaurant: restaurant ?? undefined,
-    results,
-    groupRows: settings.mode === 'group' ? groupRows : undefined,
+    results: selectedIds.size ? results.filter(item => selectedIds.has(item.menuItem.id)) : results,
+    groupRows: settings.mode !== 'group' ? undefined :
+      selectedIds.size ? groupRows.filter(row => selectedIds.has(row.menuItem.id)) : groupRows,
   };
-  return buildSafeOrderPlanFromRecord(record, restaurant);
+  const plan = buildSafeOrderPlanFromRecord(record, restaurant);
+  if (selectedIds.size) plan.selectedNames = getSelection().map(item => item.menuItem.rawName);
+  return plan;
 }
 
 function renderSafeOrderChoice(choice: SafeOrderChoice): string {
@@ -1038,7 +937,11 @@ function renderServerAssistantPanel(): string {
         </div>
       </details>
 
-      <details class="compact-action-drawer assistant-settings">
+      ${currentRecord?.notes?.length ? `<details class="compact-action-drawer">
+        <summary>Échanges enregistrés · ${currentRecord.notes.length}</summary>
+        ${currentRecord.notes.map(note => `<pre>${escapeHtml(note)}</pre>`).join('')}
+      </details>` : ''}
+      <details class="compact-action-drawer assistant-settings" open>
         <summary>Langue et priorité</summary>
         <div class="server-assistant-controls">
           <label class="field field--compact">
@@ -1077,8 +980,8 @@ function renderServerAssistantPanel(): string {
       ${serverAssistantStatus ? `<p class="sync-status" role="status" aria-live="polite">${escapeHtml(serverAssistantStatus)}</p>` : ''}
 
       <div class="server-assistant-layout">
-        <details class="server-assistant-script server-assistant-script-drawer">
-          <summary>Voir le script principal · ${escapeHtml(assistant.mainScript.lines.length.toString())} question(s)</summary>
+        <details class="server-assistant-script server-assistant-script-drawer" open>
+          <summary>À montrer au serveur</summary>
           <pre>${escapeHtml(assistant.mainScript.fullText)}</pre>
         </details>
 
@@ -1205,128 +1108,98 @@ function renderRestaurantCockpit(): string {
     queuedContributions: communityQueue,
     maxResults: 18,
   });
-  const activeInsight = activeRestaurant
-    ? buildRestaurantInsight(activeRestaurant, {
-      mode: settings.mode,
-      activeProfile: getActiveProfile(),
-      enabledProfiles: getEnabledProfiles(),
-      learnedDishes,
-      publicDb: publicDbCache,
-      queuedContributions: communityQueue,
-    })
-    : null;
-  const suggestions = settings.mode === 'group'
-    ? buildGroupSuggestions(groupRows, 6)
-    : buildSingleSuggestions(results, 6);
-  const favorites = restaurantMemories.filter((item) => item.favorite).length;
+  const activeInsight = activeRestaurant ? buildInsightForRestaurant(activeRestaurant) : null;
+  const filtered = settings.restaurantSearch || settings.restaurantCityFilter || settings.restaurantOnlyFavorites;
+  const editor = `
+    <div class="restaurant-form">
+      <label class="field">
+        <span>Nom du restaurant</span>
+        <input id="restaurantName" type="text" required value="${escapeHtml(restaurantDraft.name)}" placeholder="La Table du marché" />
+      </label>
+      <div class="split-fields">
+        <label class="field">
+          <span>Ville</span>
+          <input id="restaurantCity" type="text" value="${escapeHtml(restaurantDraft.city)}" placeholder="Marseille" />
+        </label>
+        <label class="field">
+          <span>Adresse</span>
+          <input id="restaurantAddress" type="text" value="${escapeHtml(restaurantDraft.address)}" placeholder="12, rue du Port" />
+        </label>
+      </div>
+      <label class="field">
+        <span>Mes notes</span>
+        <textarea id="restaurantNotes" rows="3" placeholder="Questions à poser, plats à retrouver…">${escapeHtml(restaurantDraft.notes)}</textarea>
+      </label>
+      <div class="actions">
+        <button class="primary" data-action="save-restaurant">${icon(activeRestaurant ? 'Check' : 'Plus')}${activeRestaurant ? 'Enregistrer les modifications' : 'Ajouter le restaurant'}</button>
+      </div>
+    </div>`;
 
   return `
-    <section class="restaurant-panel restaurant-card--v9">
-      <div class="card__header card__header--wrap">
-        <div>
-          <p class="eyebrow">Carnet de restaurants</p>
-          <h2>${activeRestaurant ? escapeHtml(activeRestaurant.name) : 'Retrouver un restaurant connu'}</h2>
+    ${orderPlanStatus ? `<p class="sync-status" role="status" aria-live="polite">${escapeHtml(orderPlanStatus)}</p>` : ''}
+    <div class="restaurant-layout">
+      <section class="restaurant-panel">
+        ${activeInsight ? `
+          <div class="restaurant-dashboard-title">
+            <p class="eyebrow">Restaurant sélectionné</p>
+            <button class="text-btn" data-action="new-restaurant">${icon('Plus', 16)} Nouvelle adresse</button>
+          </div>
+          ${renderActiveRestaurantDashboard(activeInsight)}
+          <details class="restaurant-editor-drawer">
+            <summary>Modifier cette adresse</summary>
+            ${editor}
+          </details>` : `
+          <div class="pref-title">${icon('Store', 24)}<h2>Ajouter une adresse</h2></div>
+          <p class="muted">${currentRecord
+            ? 'Indique le nom du restaurant. Tu pourras ensuite lui associer le menu que tu viens d’analyser.'
+            : 'Le nom suffit. Tes prochains menus seront associés à cette adresse tant qu’elle reste sélectionnée.'}</p>
+          ${editor}`}
+      </section>
+      <section class="restaurant-panel">
+        <div class="restaurant-dashboard-title">
+          <div class="pref-title">${icon('MapPin', 23)}<h2>Mon carnet</h2></div>
+          ${backendConfigured ? '<button class="text-btn" data-action="sync-restaurants">Synchroniser</button>' : ''}
         </div>
-        <div class="toolbar">
-          <button class="ghost" data-action="copy-order-plan" ${currentRecord ? '' : 'disabled'}>Copier plan de commande</button>
-        </div>
-      </div>
-
-      <details class="compact-action-drawer">
-        <summary>Plus d’actions</summary>
-        <div class="actions">
-          <button class="ghost" data-action="toggle-active-restaurant-favorite" ${activeRestaurant ? '' : 'disabled'}>${activeRestaurant?.favorite ? 'Retirer des favoris' : 'Ajouter aux favoris'}</button>
-          <button class="ghost" data-action="restaurant-load-known-menu" ${activeInsight?.knownDishes.length ? '' : 'disabled'}>Charger menu connu</button>
-          <button class="ghost" data-action="restaurant-copy-known-menu" ${activeInsight?.knownDishes.length ? '' : 'disabled'}>Copier menu connu</button>
-          ${backendConfigured ? '<button class="ghost" data-action="sync-restaurants">Synchroniser</button>' : ''}
-          <button class="ghost" data-action="clear-restaurant" ${activeRestaurant || restaurantDraft.name ? '' : 'disabled'}>Détacher</button>
-        </div>
-      </details>
-
-      <div class="restaurant-searchbar">
-        <label class="field">
-          <span>Recherche restaurant, plat ou note</span>
-          <input id="restaurantSearch" type="search" value="${escapeHtml(settings.restaurantSearch)}" placeholder="Ex : tacos, pizza, halal, Aubagne…" />
-        </label>
-        ${backendConfigured ? '<button class="ghost" data-action="restaurant-remote-search">Chercher en ligne</button>' : ''}
-      </div>
-
-      <details class="compact-action-drawer restaurant-filters">
-        <summary>Filtres · ${restaurantMemories.length} fiche(s), ${favorites} favori(s)</summary>
-        <div class="restaurant-filter-grid">
-          <label class="field">
-            <span>Ville/adresse</span>
-            <input id="restaurantCityFilter" type="search" value="${escapeHtml(settings.restaurantCityFilter)}" placeholder="Aubagne, Marseille…" />
-          </label>
-          <label class="field field--small">
-            <span>Tri</span>
-            <select id="restaurantSort">${renderRestaurantSortOptions()}</select>
-          </label>
-          <label class="toggle toggle--restaurant">
-            <input id="restaurantOnlyFavorites" type="checkbox" ${settings.restaurantOnlyFavorites ? 'checked' : ''} />
-            Favoris seuls
-          </label>
-        </div>
-      </details>
-
-      ${activeInsight ? renderActiveRestaurantDashboard(activeInsight) : `
-        <div class="restaurant-empty-dashboard">
-          <strong>Aucun restaurant actif.</strong>
-          <span>Recherche une fiche existante ou ajoute simplement le nom d’un restaurant.</span>
-        </div>
-      `}
-
-      <div class="restaurant-layout restaurant-layout--v9">
-        <details class="restaurant-editor-drawer" ${activeRestaurant || restaurantDraft.name ? 'open' : ''}>
-          <summary>${activeRestaurant ? 'Modifier la fiche active' : 'Ajouter un restaurant manuellement'}</summary>
-          <div class="restaurant-form">
-          <label class="field">
-            <span>Nom restaurant / enseigne</span>
-            <input id="restaurantName" type="text" value="${escapeHtml(restaurantDraft.name)}" placeholder="Ex : O'Tacos, pizzeria, cantine, restaurant local…" />
-          </label>
-          <div class="split-fields">
+        ${restaurantInsights.length || filtered || backendConfigured ? `
+          <div class="restaurant-searchbar">
             <label class="field">
-              <span>Ville</span>
-              <input id="restaurantCity" type="text" value="${escapeHtml(restaurantDraft.city)}" placeholder="Aubagne, Marseille…" />
+              <span>Rechercher un restaurant, un plat ou une note</span>
+              <input id="restaurantSearch" type="search" value="${escapeHtml(settings.restaurantSearch)}" placeholder="Pizza, terrasse, brunch…" />
             </label>
-            <label class="field">
-              <span>Adresse optionnelle</span>
-              <input id="restaurantAddress" type="text" value="${escapeHtml(restaurantDraft.address)}" placeholder="Rue, centre commercial…" />
-            </label>
+            ${backendConfigured ? '<button class="ghost" data-action="restaurant-remote-search">Chercher en ligne</button>' : ''}
           </div>
-          <label class="field">
-            <span>Notes restaurant</span>
-            <textarea id="restaurantNotes" rows="4" placeholder="Ex : dit halal mais certification à vérifier, sauce blanche lactée, friteuse séparée…">${escapeHtml(restaurantDraft.notes)}</textarea>
-          </label>
-          ${orderPlanStatus ? `<p class="sync-status" role="status" aria-live="polite">${escapeHtml(orderPlanStatus)}</p>` : ''}
-          <div class="actions">
-            <button class="primary" data-action="save-restaurant">Sauvegarder la fiche</button>
-            <button class="ghost" data-action="restaurant-i-am-here" ${restaurantDraft.name || activeRestaurant ? '' : 'disabled'}>Utiliser maintenant</button>
-          </div>
-          </div>
-        </details>
-
-        <aside class="restaurant-memory restaurant-memory--v9">
-          <div class="card__header card__header--compact">
-            <div>
-              <p class="eyebrow">Résultats</p>
-              <h3>${restaurantInsights.length ? `${restaurantInsights.length} restaurant(s)` : 'Aucun résultat'}</h3>
+          <details class="compact-action-drawer restaurant-filters">
+            <summary>Trier et filtrer${settings.restaurantOnlyFavorites ? ' · Favoris' : ''}${settings.restaurantCityFilter ? ` · ${escapeHtml(settings.restaurantCityFilter)}` : ''}</summary>
+            <div class="restaurant-filter-grid">
+              <label class="field">
+                <span>Ville ou adresse</span>
+                <input id="restaurantCityFilter" type="search" value="${escapeHtml(settings.restaurantCityFilter)}" placeholder="Marseille" />
+              </label>
+              <label class="field">
+                <span>Trier par</span>
+                <select id="restaurantSort">${renderRestaurantSortOptions()}</select>
+              </label>
+              <label class="toggle">
+                <input id="restaurantOnlyFavorites" type="checkbox" ${settings.restaurantOnlyFavorites ? 'checked' : ''} />
+                Favoris
+              </label>
             </div>
-          </div>
-          ${restaurantInsights.length ? `<div class="restaurant-list restaurant-list--smart">${restaurantInsights.map(renderRestaurantInsightCard).join('')}</div>` : '<p class="muted">Aucun restaurant trouvé. Ajoute une fiche avec le formulaire.</p>'}
-        </aside>
-      </div>
-
-      ${activeRestaurant ? `<div class="recommendation-panel">
-        <div>
-          <p class="eyebrow">Recommandations du scan actuel</p>
-          <h3>${suggestions.length ? 'Meilleurs choix selon le profil actuel' : 'Analyse un menu pour obtenir les meilleurs choix'}</h3>
-        </div>
-        ${suggestions.length ? `<div class="suggestion-grid">${suggestions.map(renderOrderSuggestion).join('')}</div>` : '<p class="muted">Le cockpit affichera les plats les plus sûrs, les plats à vérifier et les questions prioritaires à poser avant de commander.</p>'}
-      </div>` : ''}
-    </section>
+          </details>` : ''}
+        ${restaurantInsights.length ? `<div class="restaurant-list">${restaurantInsights.map(renderRestaurantInsightCard).join('')}</div>`
+          : filtered ? '<p class="muted">Aucune adresse ne correspond. Essaie un autre nom ou élargis les filtres.</p>'
+          : `<div class="restaurant-welcome">
+              <span>${icon('BookOpen', 32)}</span>
+              <h3>Ta première bonne adresse</h3>
+              <p class="muted">Ajoute un restaurant pour retrouver ses menus, garder tes notes et marquer tes favoris.</p>
+              ${currentRecord
+                ? `<a class="text-btn" href="#/results">${icon('FileText')} Revoir le menu actuel ${icon('ArrowRight', 16)}</a>`
+                : `<a class="ghost" href="#/scanner">${icon('ScanLine')} Scanner un menu</a>`}
+            </div>`}
+      </section>
+    </div>
   `;
 }
+
 function renderRestaurantSortOptions(): string {
   const options: Array<[AppSettings['restaurantSort'], string]> = [
     ['smart', 'Pertinence'],
@@ -1338,70 +1211,80 @@ function renderRestaurantSortOptions(): string {
 }
 
 function renderActiveRestaurantDashboard(insight: ReturnType<typeof buildRestaurantInsight>): string {
-  const compatibility = insight.compatibility;
+  const { restaurant, compatibility } = insight;
+  const address = [restaurant.address, restaurant.city].filter(Boolean).join(' · ');
+  const attached = currentRecord?.restaurant?.id === restaurant.id;
+  const suggestions = !attached ? [] : settings.mode === 'group'
+    ? buildGroupSuggestions(groupRows.filter((row) => row.blockedCount === 0 && row.aggregateStatus !== 'blocked'), 4)
+    : buildSingleSuggestions(results.filter((result) => result.status !== 'blocked'), 4);
+  const choices = attached
+    ? suggestions.map(({ itemName, status }) => ({ name: itemName, status }))
+    : compatibility.bestDishes.slice(0, 4);
   return `
-    <div class="active-restaurant-dashboard active-restaurant-dashboard--${compatibility.safeRatio >= 0.5 ? 'good' : compatibility.total ? 'mixed' : 'empty'}">
-      <div class="restaurant-score-ring">
-        <strong>${compatibility.safe}</strong>
-        <span>/${compatibility.total}</span>
-        <small>compatibles</small>
+    <div class="restaurant-dashboard-main">
+      <div class="restaurant-dashboard-title">
+        <h2>${escapeHtml(restaurant.name)}</h2>
+        <button class="icon-btn" data-action="toggle-active-restaurant-favorite" aria-label="Favori" aria-pressed="${Boolean(restaurant.favorite)}">${icon('Heart')}</button>
       </div>
-      <div class="restaurant-dashboard-main">
-        <div class="restaurant-dashboard-title">
-          <div>
-            <h3>${escapeHtml(insight.restaurant.name)}</h3>
-            <small>${escapeHtml([insight.restaurant.city, insight.restaurant.address].filter(Boolean).join(' · ') || 'localisation non renseignée')}</small>
-          </div>
-          <span class="favorite-mark">${insight.restaurant.favorite ? 'Favori' : 'Non favori'}</span>
-        </div>
-        <div class="restaurant-reasons">${insight.matchReasons.map((reason) => `<span>${escapeHtml(reason)}</span>`).join('')}</div>
-        <div class="restaurant-compat-row">
-          <span class="dot dot--safe">${compatibility.safe}</span>
-          <span class="dot dot--caution">${compatibility.caution}</span>
-          <span class="dot dot--blocked">${compatibility.blocked}</span>
-          <span class="dot dot--unknown">${compatibility.unknown}</span>
-          <em>${compatibility.total ? `${compatibility.safe} plat(s) compatible(s) sur ${compatibility.total}` : 'aucun menu connu à analyser'}</em>
-        </div>
-        ${compatibility.bestDishes.length ? `
-          <div class="known-best-dishes">
-            ${compatibility.bestDishes.map((dish) => `
-              <article class="known-dish known-dish--${dish.status}">
-                <strong>${escapeHtml(dish.name)}</strong>
-                <span>${escapeHtml(dish.subtitle)}</span>
-              </article>
-            `).join('')}
-          </div>
-        ` : '<p class="muted">Aucun plat connu pour ce restaurant. Les prochaines corrections/partages alimenteront automatiquement cette fiche.</p>'}
+      ${address ? `<p class="muted">${escapeHtml(address)}</p>` : ''}
+      ${restaurant.notes ? `<p class="restaurant-notes">${escapeHtml(restaurant.notes)}</p>` : ''}
+      <div class="restaurant-menu-link">
+        ${attached ? `
+          <strong class="pref-title">${icon('Check')} Menu associé</strong>
+          <div class="actions">
+            <a class="primary" href="#/results">Voir les résultats ${icon('ArrowRight', 16)}</a>
+            <button class="ghost" data-action="copy-order-plan">Copier la commande</button>
+          </div>`
+          : currentRecord ? `
+          <strong>Menu actuel · ${results.length} plat${results.length > 1 ? 's' : ''}</strong>
+          ${currentRecord.restaurant ? `<small>Ce menu est actuellement associé à ${escapeHtml(currentRecord.restaurant.name)}.</small>` : ''}
+          <button class="primary" data-action="attach-restaurant-scan">${icon('MapPin', 17)} ${currentRecord.restaurant ? 'Déplacer ce menu ici' : 'Associer le menu actuel'}</button>`
+          : `<a class="primary" href="#/scanner">${icon('ScanLine')} Scanner un menu ici</a>`}
+      </div>
+      ${choices.length ? `
+        <h3>${attached ? 'Suggestions du menu actuel' : 'Plats déjà répertoriés'}</h3>
+        ${choices.map((dish) => `<div class="restaurant-dashboard-title">
+          <span>${escapeHtml(dish.name)}</span>
+          <span class="status-badge status-badge--${dish.status}">${statusLabel(dish.status)}</span>
+        </div>`).join('')}
+        <small>En cas d’allergie, confirme les ingrédients et les risques de contamination sur place.</small>`
+        : attached || compatibility.total ? '<p class="muted">Aucun plat à suggérer avec les critères actuels.</p>' : ''}
+      <div class="actions">
+        <button class="ghost" data-action="restaurant-i-am-here">${icon('MapPin', 16)} Enregistrer une visite</button>
+        ${insight.knownDishes.length ? '<button class="ghost" data-action="restaurant-copy-known-menu">Copier les plats répertoriés</button>' : ''}
+        <button class="text-btn" data-action="clear-restaurant">Désélectionner</button>
       </div>
     </div>
   `;
 }
 
 function renderRestaurantInsightCard(insight: ReturnType<typeof buildRestaurantInsight>): string {
-  const restaurant = insight.restaurant;
-  const compatibility = insight.compatibility;
+  const { restaurant, knownDishes } = insight;
+  const id = escapeHtml(restaurant.id);
   const isActive = restaurant.id === activeRestaurantId;
+  const address = [restaurant.address, restaurant.city].filter(Boolean).join(' · ');
+  const latest = history.find((scan) => scan.restaurant?.id === restaurant.id);
+  const scanCount = history.filter((scan) => scan.restaurant?.id === restaurant.id).length;
+  const dishCount = latest?.results.length ?? 0;
+  const saved = restaurantMemories.some((item) => item.id === restaurant.id);
   return `
     <article class="restaurant-smart-card ${isActive ? 'restaurant-smart-card--active' : ''}">
-      <button class="restaurant-smart-card__main" data-action="load-restaurant" data-restaurant-id="${escapeHtml(restaurant.id)}">
-        <span class="restaurant-rank-score">${compatibility.safe}/${compatibility.total}</span>
-        <span class="restaurant-smart-info">
-          <strong>${escapeHtml(restaurant.name)}</strong>
-          <small>${escapeHtml([restaurant.city, restaurant.address].filter(Boolean).join(' · ') || 'Sans localisation')}</small>
-          <em>${escapeHtml(insight.matchReasons.join(' · '))}</em>
-        </span>
-      </button>
-      <div class="restaurant-smart-metrics">
-        <span class="dot dot--safe">${compatibility.safe}</span>
-        <span class="dot dot--caution">${compatibility.caution}</span>
-        <span class="dot dot--blocked">${compatibility.blocked}</span>
-        <span>${insight.knownDishes.length} plat(s)</span>
+      <div class="editor-row">
+        <button class="restaurant-smart-card__main" data-action="load-restaurant" data-restaurant-id="${id}" aria-pressed="${isActive}">
+          <span class="restaurant-smart-info">
+            <strong>${escapeHtml(restaurant.name)}</strong>
+            ${address ? `<small>${escapeHtml(address)}</small>` : ''}
+            <em>${isActive ? 'Sélectionné · ' : saved ? '' : 'Suggestion · '}${scanCount ? `${scanCount} menu${scanCount > 1 ? 's' : ''}` : 'Aucun menu associé'}${restaurant.visitCount ? ` · ${restaurant.visitCount} visite${restaurant.visitCount > 1 ? 's' : ''}` : ''}</em>
+          </span>
+        </button>
+        <button class="icon-btn" data-action="toggle-restaurant-favorite-id" data-restaurant-id="${id}" aria-pressed="${Boolean(restaurant.favorite)}" aria-label="${escapeHtml(restaurant.name)} en favori">${icon('Heart')}</button>
       </div>
       <div class="restaurant-smart-actions">
-        <button class="ghost" data-action="restaurant-i-am-here-id" data-restaurant-id="${escapeHtml(restaurant.id)}">Utiliser</button>
-        <button class="ghost" data-action="restaurant-load-known-menu-id" data-restaurant-id="${escapeHtml(restaurant.id)}" ${insight.knownDishes.length ? '' : 'disabled'}>Menu</button>
-        <button class="ghost" data-action="toggle-restaurant-favorite-id" data-restaurant-id="${escapeHtml(restaurant.id)}" aria-label="${restaurant.favorite ? 'Retirer des favoris' : 'Ajouter aux favoris'}">${restaurant.favorite ? 'Favori' : 'Ajouter favori'}</button>
-        ${restaurant.id.startsWith('public-restaurant-') || restaurant.id.startsWith('queued-restaurant-') ? '' : `<button class="icon-button" data-action="forget-restaurant" data-restaurant-id="${escapeHtml(restaurant.id)}" aria-label="Oublier ${escapeHtml(restaurant.name)}">×</button>`}
+        ${!isActive ? `<button class="ghost" data-action="load-restaurant" data-restaurant-id="${id}">${saved ? 'Choisir' : 'Ajouter'}</button>` : ''}
+        ${latest ? `<button class="ghost" data-action="load-history" data-record-id="${escapeHtml(latest.id)}">${icon('History', 16)} Dernier menu · ${dishCount} plat${dishCount > 1 ? 's' : ''}</button>` : ''}
+        ${knownDishes.length ? `<button class="ghost" data-action="restaurant-load-known-menu-id" data-restaurant-id="${id}">Analyser ${knownDishes.length} plat${knownDishes.length > 1 ? 's connus' : ' connu'}</button>` : ''}
+        ${!latest && isActive ? `<a class="ghost" href="#/scanner">${icon('ScanLine', 16)} Scanner ici</a>` : ''}
+        ${saved ? `<button class="icon-btn danger-action" data-action="forget-restaurant" data-restaurant-id="${id}" aria-label="Oublier ${escapeHtml(restaurant.name)}">${icon('Trash2', 17)}</button>` : ''}
       </div>
     </article>
   `;
@@ -1423,8 +1306,8 @@ function mergeRestaurantPools(local: RestaurantMemory[], remote: RestaurantMemor
 function renderCommunityPanel(): string {
   const cached = publicDbCache;
   const cachedDishes = cached?.dishes ?? [];
-  const preview = publicSearchResults.length ? publicSearchResults : cachedDishes.slice(0, 8);
-  const queuePreview = communityQueue.slice(0, 8);
+  const preview = communitySearch.trim() ? publicSearchResults : cachedDishes.slice(0, 8);
+  const queuePreview = communityQueue;
   const pendingLocal = communityQueue.filter((item) => item.status === 'queued').length;
   const pushedLocal = communityQueue.filter((item) => item.status !== 'queued').length;
   const activeTab = getCommunityTab();
@@ -1441,7 +1324,7 @@ function renderCommunityPanel(): string {
       <div class="privacy-notice">
         <strong>${backendConfigured ? 'Données partagées' : 'Données locales'}</strong>
         <span>${backendConfigured
-          ? 'Seuls le plat, le restaurant, la localisation optionnelle, les ingrédients et les notes de source sont envoyés. Le profil, les allergies personnelles et l’historique restent exclus.'
+          ? 'Seuls le plat, le restaurant, la localisation optionnelle, et les ingrédients sont envoyés lors de la synchronisation. Les notes privées, le profil et l’historique restent sur cet appareil.'
           : 'Les corrections restent dans ce navigateur jusqu’à un export manuel. Le profil, les allergies personnelles et l’historique ne sont jamais inclus dans cet export.'}</span>
       </div>
 
@@ -1458,7 +1341,9 @@ function renderCommunityPanel(): string {
             <button class="ghost" data-action="community-fetch-db">Actualiser la base</button>
           ` : ''}
           <button class="ghost" data-action="community-import-public-db" ${cachedDishes.length ? '' : 'disabled'}>Importer dans la mémoire</button>
-          <button class="ghost" data-action="community-export-github-json">Exporter JSON</button>
+          <button class="ghost" data-action="community-export-json" ${(activeTab === 'local' ? communityQueue.length : cachedDishes.length) ? '' : 'disabled'}>
+            ${activeTab === 'local' ? 'Exporter mes contributions' : 'Exporter la base publique'} en JSON
+          </button>
           <button class="ghost danger-action" data-action="community-clear-queue" ${communityQueue.length ? '' : 'disabled'}>Vider la file</button>
         </div>
       </details>
@@ -1471,7 +1356,7 @@ function renderCommunityPanel(): string {
             <div class="card__header card__header--compact">
               <div>
                 <p class="eyebrow">File locale</p>
-                <h3>${pendingLocal} en attente · ${pushedLocal} envoyée(s)</h3>
+                <h3>${pendingLocal} en attente · ${pushedLocal} envoyée${pushedLocal > 1 ? 's' : ''}</h3>
               </div>
             </div>
             ${queuePreview.length ? `<div class="community-list">${queuePreview.map(renderCommunityContributionItem).join('')}</div>` : '<p class="muted">Aucune correction préparée. Analyse un plat puis utilise “Préparer le partage”.</p>'}
@@ -1481,11 +1366,11 @@ function renderCommunityPanel(): string {
             <div class="card__header card__header--compact">
               <div>
                 <p class="eyebrow">Base publique en cache</p>
-                <h3>${publicSearchResults.length ? `${publicSearchResults.length} résultat(s)` : 'Aperçu du cache public'}</h3>
+                <h3>${communitySearch.trim() ? `${publicSearchResults.length} résultat${publicSearchResults.length > 1 ? 's' : ''}` : 'Plats disponibles'}</h3>
               </div>
               <input id="communitySearch" type="search" value="${escapeHtml(communitySearch)}" placeholder="chercher burger, pizza, restaurant…" />
             </div>
-            ${preview.length ? `<div class="community-list">${preview.map(renderCommunityContributionItem).join('')}</div>` : `<p class="muted">${backendConfigured ? 'Actualise la base publique pour afficher les plats validés.' : 'Aucune base publique n’est disponible sur cet appareil.'}</p>`}
+            ${preview.length ? `<div class="community-list">${preview.map(renderCommunityContributionItem).join('')}</div>` : `<p class="muted">${communitySearch.trim() ? 'Aucun plat ne correspond à cette recherche.' : backendConfigured ? 'Actualise la base publique pour afficher les plats validés.' : 'Aucune base publique n’est disponible sur cet appareil.'}</p>`}
           </article>
         `}
       </div>
@@ -1708,17 +1593,6 @@ function filterModerationItems(items: PublicDishContribution[]): PublicDishContr
   });
 }
 
-function renderOrderSuggestion(suggestion: ReturnType<typeof buildSingleSuggestions>[number]): string {
-  return `
-    <article class="suggestion suggestion--${suggestion.status}">
-      <span class="status-badge status-badge--${suggestion.status}">${statusLabel(suggestion.status)}</span>
-      <strong>${escapeHtml(suggestion.itemName)}</strong>
-      <small>${escapeHtml(suggestion.subtitle)}</small>
-      <em>${suggestion.questions.length ? `${suggestion.questions.length} question(s) à poser` : 'Aucune question prioritaire'}</em>
-    </article>
-  `;
-}
-
 function renderGroupProfilePicker(): string {
   return `
     <details class="group-picker" open>
@@ -1726,7 +1600,7 @@ function renderGroupProfilePicker(): string {
       <div class="profile-pill-list">
         ${profiles.map((profile) => `
           <label class="profile-pill">
-            <input type="checkbox" data-kind="group-profile" value="${escapeHtml(profile.id ?? '')}" ${settings.enabledProfileIds.includes(profile.id ?? '') ? 'checked' : ''} />
+            <input type="checkbox" data-kind="group-profile" value="${escapeHtml(profile.id ?? '')}" ${profile.id === settings.activeProfileId ? 'disabled' : ''} ${settings.enabledProfileIds.includes(profile.id ?? '') ? 'checked' : ''} />
             <span style="--profile-color:${escapeHtml(profile.color ?? '#74f7b0')}">${escapeHtml(profile.name)}</span>
           </label>
         `).join('')}
@@ -1876,9 +1750,11 @@ function renderSelectedIngredient(ingredient: Ingredient): string {
 function renderResultCard(result: AnalysisResult): string {
   const ingredients = result.matchedDish.ingredients;
   const lookup = offLookups[result.menuItem.id];
-  const primaryReason = result.reasons[0]?.message ?? 'Aucun risque particulier détecté.';
+  const primaryReason = result.reasons[0]?.message ?? 'Aucun conflit détecté dans le texte.';
 
   return `
+    <article class="dish-entry">
+      ${selectionControl(result.menuItem, result.status, selectedIds.has(result.menuItem.id))}
     <details class="result result--${result.status}">
       <summary class="result-summary-row">
         <div>
@@ -1892,7 +1768,10 @@ function renderResultCard(result: AnalysisResult): string {
 
       <div class="result__body">
         ${result.menuItem.description ? `<p class="muted">${escapeHtml(result.menuItem.description)}</p>` : ''}
-        <div class="result__meta"><span>Correspondance : ${escapeHtml(result.matchedDish.matchedBy)}</span></div>
+        <div class="result__meta">${{
+          'dish-db': 'Recette type estimée', 'learned-db': 'Correction mémorisée', 'ingredient-keywords': 'Ingrédients lus sur le menu',
+          internet: 'Source externe', manual: 'Saisie manuelle', none: 'Recette non identifiée'
+        }[result.matchedDish.matchedBy]}</div>
         <div class="ingredient-strip">${renderIngredientBadges(ingredients)}</div>
         ${result.matchedDish.sourceNotes?.length ? `<div class="source-notes">${result.matchedDish.sourceNotes.map((note) => `<span>${escapeHtml(note)}</span>`).join('')}</div>` : ''}
         <ul class="reason-list">
@@ -1910,12 +1789,13 @@ function renderResultCard(result: AnalysisResult): string {
           <div class="actions">
             <button class="ghost" data-action="learn-dish" data-item-id="${result.menuItem.id}">Corriger / apprendre</button>
             <button class="ghost" data-action="share-dish-public" data-item-id="${result.menuItem.id}">Préparer le partage</button>
-            <button class="ghost" data-action="off-lookup" data-item-id="${result.menuItem.id}">Chercher source produit</button>
+            <button class="ghost" data-action="off-lookup" data-item-id="${result.menuItem.id}">Chercher sur Open Food Facts</button>
             <button class="ghost" data-action="copy-questions" data-item-id="${result.menuItem.id}">Copier les questions</button>
           </div>
         </details>
       </div>
     </details>
+    </article>
   `;
 }
 
@@ -1923,13 +1803,15 @@ function renderGroupRowCard(row: GroupAnalysisRow): string {
   const questions = uniqueStrings(row.results.flatMap((result) => result.askServerQuestions));
   const ingredients = row.results[0]?.matchedDish.ingredients ?? [];
   return `
+    <article class="dish-entry">
+      ${selectionControl(row.menuItem, row.aggregateStatus, selectedIds.has(row.menuItem.id))}
     <details class="result group-row result--${row.aggregateStatus}">
       <summary class="result-summary-row">
         <div>
           <span class="status-badge status-badge--${row.aggregateStatus}">${groupStatusLabel(row)}</span>
           <h3>${escapeHtml(row.menuItem.rawName)} ${row.menuItem.price ? `<em>${escapeHtml(row.menuItem.price)}</em>` : ''}</h3>
           ${row.menuItem.section ? `<span class="section-pill">${escapeHtml(row.menuItem.section)}</span>` : ''}
-          <p>${escapeHtml(row.menuItem.description || `${row.safeCount} profil(s) compatible(s), ${row.cautionCount + row.unknownCount} à vérifier.`)}</p>
+          <p>${escapeHtml(row.menuItem.description || `Sans conflit détecté pour ${row.safeCount} sur ${row.results.length} personnes.`)}</p>
         </div>
         <div class="mini-stats">
           <span class="dot dot--safe">${row.safeCount}</span>
@@ -1957,14 +1839,15 @@ function renderGroupRowCard(row: GroupAnalysisRow): string {
         </details>
       </div>
     </details>
+    </article>
   `;
 }
 
-function renderProfileDecision(result: AnalysisResult): string {
+function renderProfileDecision(result: AnalysisResult, index: number): string {
   return `
     <details class="profile-decision profile-decision--${result.status}">
       <summary>
-        <span>${escapeHtml(result.safeFor[0] || getProfileNameForResult(result))}</span>
+        <span>${escapeHtml(getEnabledProfiles()[index]?.name ?? 'Profil')}</span>
         <strong>${statusLabel(result.status)}</strong>
       </summary>
       <ul>${result.reasons.slice(0, 5).map((reason) => `<li>${escapeHtml(reason.message)}</li>`).join('')}</ul>
@@ -1975,8 +1858,8 @@ function renderProfileDecision(result: AnalysisResult): string {
 function renderEmptyResults(): string {
   return `
     <div class="empty">
-      <strong>Commence avec un exemple ou une photo de menu.</strong>
-      <span>L’application peut analyser un profil seul ou un groupe complet selon les règles alimentaires, allergies et intolérances.</span>
+      <strong>Aucun plat ne correspond à ces filtres.</strong>
+      <button class="ghost" data-action="clear-filters">Voir tous les plats</button>
     </div>
   `;
 }
@@ -1984,11 +1867,11 @@ function renderEmptyResults(): string {
 function renderHistoryItem(record: ScanRecord): string {
   const stats = record.groupRows ? buildGroupStats(record.groupRows) : buildStats(record.results);
   return `
-    <button class="history-item" data-action="load-history" data-record-id="${record.id}">
-      <span>${new Date(record.createdAt).toLocaleString('fr-FR')}</span>
+    <div class="history-row"><button class="history-item" data-action="load-history" data-record-id="${escapeHtml(record.id)}">
+      <b>${escapeHtml(record.restaurant?.name || record.results[0]?.menuItem.rawName || "Menu")}</b><span>${new Date(record.createdAt).toLocaleString('fr-FR')}</span>
       <strong>${record.groupRows ? `${record.groupRows.length} plats groupe` : `${record.results.length} plats`} · ${stats.blocked} bloqués · ${stats.caution} à vérifier</strong>
-      <small>${escapeHtml(record.profile.name)} · ${escapeHtml(record.source)}</small>
-    </button>
+      <small>${escapeHtml(record.profile.name)} · ${sourceLabel(record.source)}</small>
+    </button><button class="icon-btn danger-action" data-action="remove-scan" aria-label="Supprimer ce menu" data-record-id="${escapeHtml(record.id)}">${icon("Trash2",17)}</button></div>
   `;
 }
 
@@ -1998,7 +1881,7 @@ function renderLearnedDishItem(dish: LearnedDish): string {
       <div>
         <strong>${escapeHtml(dish.name)}</strong>
         <small>${escapeHtml(learnedDishToCsv(dish) || 'Aucun ingrédient connu')}</small>
-        <span>${escapeHtml(dish.source)} · ${new Date(dish.updatedAt).toLocaleString('fr-FR')}</span>
+        <span>${escapeHtml(dish.restaurantName || 'Toutes les adresses')} · ${dish.source === 'import' ? 'Communauté' : 'Correction'} · ${new Date(dish.updatedAt).toLocaleString('fr-FR')}</span>
       </div>
       <div class="memory-actions">
         <button class="ghost" data-action="edit-learned-dish" data-learned-id="${escapeHtml(dish.id)}">Modifier</button>
@@ -2022,18 +1905,17 @@ function renderStatusOptions(value: AppSettings['statusFilter']): string {
 
 function statusLabel(status: DecisionStatus): string {
   return {
-    safe: 'OK',
+    safe: 'Compatible',
     caution: 'À vérifier',
-    blocked: 'Non compatible',
+    blocked: 'À éviter',
     unknown: 'Inconnu',
   }[status];
 }
 
 function groupStatusLabel(row: GroupAnalysisRow): string {
-  if (row.safeCount > 0) return `${row.safeCount}/${row.results.length} OK`;
-  if (row.cautionCount > 0) return `${row.cautionCount}/${row.results.length} à vérifier`;
-  if (row.blockedCount === row.results.length) return 'Bloqué pour tous';
-  return 'Inconnu pour le groupe';
+  if (row.blockedCount > 0) return `À éviter pour ${row.blockedCount}/${row.results.length}`;
+  if (row.cautionCount + row.unknownCount > 0) return `À vérifier pour ${row.cautionCount + row.unknownCount}/${row.results.length}`;
+  return 'Aucun conflit détecté';
 }
 
 function confidenceLabel(confidence: AnalysisResult['confidence']): string {
@@ -2049,7 +1931,8 @@ function sourceLabel(source: ScanRecord['source']): string {
   return {
     sample: 'Exemple',
     manual: 'Manuel',
-    'image-ocr': 'Image OCR',
+    'image-ocr': 'Photo',
+    pdf: 'PDF',
     camera: 'Caméra',
   }[source];
 }
@@ -2097,7 +1980,6 @@ function syncActiveProfileFromDom() {
 
   profiles = profiles.map((profile) => profile.id === updated.id ? updated : profile);
   saveProfiles(profiles);
-  saveProfile(updated);
 }
 
 function getCheckedValues<T extends string>(kind: string, allowed: readonly T[]): T[] {
@@ -2118,19 +2000,45 @@ function confirmDestructive(message: string): boolean {
   return window.confirm(message);
 }
 
+function clearCurrentAnalysis() {
+  results = [];
+  groupRows = [];
+  offLookups = {};
+  if (menuText === currentRecord?.rawText) {
+    resetReader();
+    readerTab = 'photo';
+  }
+  currentRecord = null;
+  selectedIds.clear();
+  serverAnswers = {};
+  serverAssistantStatus = '';
+}
+
 function analyzeCurrentMenu(source: ScanRecord['source'] = activeSource) {
-  syncMenuTextFromDom();
+  if (reading) return announce('Lecture en cours.');
   syncActiveProfileFromDom();
   syncRestaurantDraftFromDom();
 
   const items = parseMenuText(menuText);
+  if (!items.length) {
+    readError = 'Aucun plat reconnu. Saisis un plat par ligne, avec son prix si possible.';
+    readerTab = 'text';
+    navigateToView('scanner');
+    return;
+  }
+  settings.statusFilter = 'all';
+  settings.resultSearch = '';
+  persistSettings();
+  readError = '';
+  offLookups = {};
   ocrReport = buildOcrAdvancedReport(menuText, items, selectedImageName || undefined);
   const activeProfile = getActiveProfile();
   const enabledProfiles = getEnabledProfiles();
-  const activeRestaurant = buildCurrentRestaurantMemory(false) ?? getActiveRestaurant();
-  results = analyzeMenuItems(items, activeProfile);
-  groupRows = analyzeMenuForGroup(items, enabledProfiles);
+  const activeRestaurant = getActiveRestaurant();
+  results = analyzeMenuItems(items, activeProfile, activeRestaurant ?? undefined);
+  groupRows = analyzeMenuForGroup(items, enabledProfiles, activeRestaurant ?? undefined);
   activeSource = source;
+  selectedIds.clear();
   serverAnswers = {};
   serverAssistantStatus = '';
 
@@ -2150,24 +2058,8 @@ function analyzeCurrentMenu(source: ScanRecord['source'] = activeSource) {
   if (items.length > 0) {
     saveScanRecord(currentRecord);
     history = loadHistory();
-    void persistScanToBackend(currentRecord);
   }
   navigateToView('results');
-}
-
-async function refreshBackendStatus(showRender = true) {
-  if (!backendConfigured) {
-    backendHealth = null;
-    backendStatus = 'Données conservées sur cet appareil';
-    if (showRender) render();
-    return;
-  }
-  const health = await pingBackend();
-  backendHealth = health;
-  backendStatus = health?.ok
-    ? `Backend SQLite connecté · ${health.learnedDishes} plat(s) appris · ${health.scans} scan(s) · ${health.contributions ?? 0} contribution(s)`
-    : 'Backend SQLite optionnel hors ligne';
-  if (showRender) render();
 }
 
 async function syncLearningWithBackend() {
@@ -2176,14 +2068,12 @@ async function syncLearningWithBackend() {
     render();
     return;
   }
-  syncStatus = 'Synchronisation avec le backend SQLite…';
+  syncStatus = 'Synchronisation…';
   render();
 
   const health = await pingBackend(2200);
-  backendHealth = health;
   if (!health?.ok) {
-    backendStatus = 'Backend SQLite optionnel hors ligne';
-    syncStatus = 'Backend indisponible. Lance pnpm run server puis retente la synchronisation.';
+    syncStatus = 'Service indisponible. Tes données restent sur cet appareil. Réessaie plus tard.';
     render();
     return;
   }
@@ -2198,23 +2088,10 @@ async function syncLearningWithBackend() {
   }
 
   learnedDishes = importLearnedDishes(await fetchLearnedDishes().catch(() => []));
-  backendStatus = `Backend SQLite connecté · ${learnedDishes.length} plat(s) appris · ${backendHealth?.contributions ?? 0} contribution(s)`;
   syncStatus = `Sync terminée : ${remoteDishes.length} correction(s) reçue(s), ${pushed} correction(s) envoyée(s).`;
 
-  if (results.length > 0 || groupRows.length > 0) {
-    const items = parseMenuText(menuText);
-    results = analyzeMenuItems(items, getActiveProfile());
-    groupRows = analyzeMenuForGroup(items, getEnabledProfiles());
-  }
+  reanalyzeCurrentState();
   render();
-}
-
-async function persistScanToBackend(record: ScanRecord) {
-  if (!backendConfigured) return;
-  const saved = await pushScanRecord(record);
-  if (!saved) return;
-  backendHealth = await pingBackend().catch(() => backendHealth);
-  if (backendHealth?.ok) backendStatus = `Backend SQLite connecté · ${backendHealth.learnedDishes} plat(s) appris · ${backendHealth.scans} scan(s) · ${backendHealth.contributions ?? 0} contribution(s)`;
 }
 
 function openLearningDraftFromResult(itemId: string) {
@@ -2229,7 +2106,7 @@ function openLearningDraftFromResult(itemId: string) {
     dishName: result.menuItem.rawName,
     selectedIngredientIds: uniqueStrings(result.matchedDish.ingredients.map((ingredient) => ingredient.id)),
     ingredientSearch: '',
-    restaurantName: learned?.restaurantName ?? getActiveRestaurant()?.name ?? restaurantDraft.name,
+    restaurantName: currentRecord?.restaurant?.name ?? learned?.restaurantName ?? '',
     aliasesText: learned?.aliases.join(', ') ?? '',
     notes: learned?.notes ?? buildInitialLearningNotes(result),
     missingTerms: result.matchedDish.missingTerms,
@@ -2283,6 +2160,11 @@ async function saveLearningDraft() {
     return;
   }
 
+  const draft = learningDraft;
+  const previous = learnedDishes.find(d => d.id === draft.learnedId);
+  const restaurantId = draft.source === 'analysis' && currentRecord?.restaurant?.name === draft.restaurantName
+    ? currentRecord.restaurant.id
+    : previous?.restaurantName === draft.restaurantName ? previous.restaurantId : undefined;
   const learned = upsertLearnedDish({
     menuItem: {
       id: learningDraft.itemId,
@@ -2291,7 +2173,8 @@ async function saveLearningDraft() {
     },
     ingredientIds: selectedIngredientIds,
     aliases: splitTerms(learningDraft.aliasesText),
-    restaurantName: learningDraft.restaurantName || getActiveRestaurant()?.name || restaurantDraft.name || undefined,
+    restaurantName: learningDraft.restaurantName || undefined,
+    restaurantId,
     notes: learningDraft.notes || undefined,
     source: 'manual-correction',
   });
@@ -2300,12 +2183,9 @@ async function saveLearningDraft() {
   syncStatus = `Correction guidée sauvegardée pour “${learned.name}” avec : ${learnedDishToCsv(learned)}.`;
   learningDraft = null;
 
-  void pushLearnedDish(learned).then((saved) => {
-    if (saved) void refreshBackendStatus(false);
-  });
-
   reanalyzeCurrentState();
   render();
+  announce('Correction enregistrée pour ' + learned.name);
 }
 
 function addIngredientToLearningDraft(ingredientId: string) {
@@ -2347,12 +2227,16 @@ function clearLearningIngredients() {
 }
 
 function reanalyzeCurrentState() {
-  if (results.length === 0 && groupRows.length === 0) return;
-  const items = parseMenuText(menuText);
+  if (!currentRecord) return;
+  const items = parseMenuText(currentRecord.rawText);
+  selectedIds.clear();
+  serverAnswers = {};
+  serverAssistantStatus = '';
+  offLookups = {};
   const activeProfile = getActiveProfile();
   const enabledProfiles = getEnabledProfiles();
-  results = analyzeMenuItems(items, activeProfile);
-  groupRows = analyzeMenuForGroup(items, enabledProfiles);
+  results = analyzeMenuItems(items, activeProfile, currentRecord.restaurant);
+  groupRows = analyzeMenuForGroup(items, enabledProfiles, currentRecord.restaurant);
   if (currentRecord) {
     currentRecord = {
       ...currentRecord,
@@ -2432,19 +2316,8 @@ async function saveRestaurantFromDraft() {
   activeRestaurantId = restaurant.id;
   saveActiveRestaurantId(activeRestaurantId);
   restaurantDraft = createRestaurantDraft(restaurant);
-  orderPlanStatus = `Restaurant sauvegardé : ${restaurant.name}.`;
+  orderPlanStatus = `Fiche de ${restaurant.name} enregistrée.`;
   render();
-
-  const remote = await pushRestaurantMemory(restaurant).catch(() => null);
-  if (remote) {
-    restaurantMemories = upsertRestaurantMemory(remote);
-    activeRestaurantId = remote.id;
-    saveActiveRestaurantId(activeRestaurantId);
-    restaurantDraft = createRestaurantDraft(remote);
-    orderPlanStatus = `Restaurant sauvegardé localement et envoyé au backend : ${remote.name}.`;
-    await refreshBackendStatus(false);
-    render();
-  }
 }
 
 async function syncRestaurantsWithBackend() {
@@ -2454,14 +2327,12 @@ async function syncRestaurantsWithBackend() {
     return;
   }
   syncRestaurantDraftFromDom();
-  orderPlanStatus = 'Synchronisation restaurants avec le backend SQLite…';
+  orderPlanStatus = 'Synchronisation restaurants…';
   render();
 
   const health = await pingBackend(2200);
-  backendHealth = health;
   if (!health?.ok) {
-    backendStatus = 'Backend SQLite optionnel hors ligne';
-    orderPlanStatus = 'Backend indisponible. Lance pnpm run server puis retente la synchronisation restaurants.';
+    orderPlanStatus = 'Service indisponible. Tes données restent sur cet appareil. Réessaie plus tard.';
     render();
     return;
   }
@@ -2471,11 +2342,11 @@ async function syncRestaurantsWithBackend() {
     restaurantMemories = upsertRestaurantMemory(localRestaurant);
     activeRestaurantId = localRestaurant.id;
     saveActiveRestaurantId(activeRestaurantId);
-    await pushRestaurantMemory(localRestaurant).catch(() => null);
   }
 
+  let failed = 0;
   for (const restaurant of restaurantMemories) {
-    await pushRestaurantMemory(restaurant).catch(() => null);
+    if (!await pushRestaurantMemory(restaurant)) failed++;
   }
 
   const remoteRestaurants = await fetchRestaurants().catch(() => []);
@@ -2485,8 +2356,7 @@ async function syncRestaurantsWithBackend() {
     saveActiveRestaurantId(activeRestaurantId);
   }
   restaurantDraft = createRestaurantDraft(getActiveRestaurant());
-  backendStatus = `Backend SQLite connecté · ${learnedDishes.length} plat(s) appris · ${health.scans} scan(s) · ${health.contributions ?? 0} contribution(s)`;
-  orderPlanStatus = `Sync restaurants terminée : ${restaurantMemories.length} fiche(s) disponible(s).`;
+  orderPlanStatus = failed ? `Envoi incomplet. Fiches non envoyées · ${failed}` : `Carnet synchronisé · ${restaurantMemories.length} adresse${restaurantMemories.length > 1 ? 's' : ''}`;
   render();
 }
 
@@ -2506,9 +2376,9 @@ function clearActiveRestaurant() {
 }
 
 function findRestaurantCandidateById(id: string): RestaurantMemory | null {
-  return mergeRestaurantPools(restaurantMemories, restaurantRemoteMatches).find((item) => item.id === id)
-    ?? restaurantMemories.find((item) => item.id === id)
-    ?? restaurantRemoteMatches.find((item) => item.id === id)
+  const pool = mergeRestaurantPools(restaurantMemories, restaurantRemoteMatches);
+  return buildRestaurantCandidates(pool, publicDbCache, communityQueue).find((item) => item.id === id)
+    ?? pool.find((item) => item.id === id)
     ?? null;
 }
 
@@ -2533,12 +2403,7 @@ async function markRestaurantAsHere(id?: string) {
   setRestaurantActive(visited, `Restaurant actif : ${visited.name}. Visite enregistrée.`);
   render();
 
-  const remote = await pushRestaurantMemory(visited).catch(() => null);
-  if (remote) {
-    setRestaurantActive(remote, `Restaurant actif synchronisé : ${remote.name}.`);
-    void refreshBackendStatus(false);
-    render();
-  }
+
 }
 
 async function toggleFavoriteRestaurant(id?: string) {
@@ -2554,12 +2419,7 @@ async function toggleFavoriteRestaurant(id?: string) {
   setRestaurantActive(updated, updated.favorite ? `Restaurant ajouté aux favoris : ${updated.name}.` : `Restaurant retiré des favoris : ${updated.name}.`);
   render();
 
-  const remote = await pushRestaurantMemory(updated).catch(() => null);
-  if (remote) {
-    setRestaurantActive(remote);
-    void refreshBackendStatus(false);
-    render();
-  }
+
 }
 
 function buildInsightForRestaurant(restaurant: RestaurantMemory) {
@@ -2588,10 +2448,13 @@ function loadKnownMenuForRestaurant(id?: string) {
     return;
   }
 
+  if (reading) return announce('Attends la fin de la lecture du menu.');
+  resetReader();
+  readerTab = 'text';
   setRestaurantActive(restaurant, `Menu connu chargé : ${insight.knownDishes.length} plat(s) pour ${restaurant.name}.`);
   menuText = insight.compatibility.menuText || buildKnownMenuText(insight.knownDishes, `Menu connu · ${restaurant.name}`);
   activeSource = 'manual';
-  resetTranslationState('Menu connu chargé : traduction V12 à relancer si besoin.');
+  resetTranslationState('Menu connu chargé : traduction à relancer si besoin.');
   analyzeCurrentMenu('manual');
 }
 
@@ -2605,7 +2468,7 @@ async function copyKnownMenuForRestaurant(id?: string) {
     render();
     return;
   }
-  await navigator.clipboard.writeText(text);
+  if (!await copyText(text)) return;
   orderPlanStatus = `Menu connu de ${restaurant.name} copié.`;
   render();
 }
@@ -2627,23 +2490,33 @@ async function fetchRestaurantRemoteSearch() {
   orderPlanStatus = 'Recherche restaurant côté backend…';
   render();
   const health = await pingBackend(2200);
-  backendHealth = health;
   if (!health?.ok) {
-    backendStatus = 'Backend SQLite optionnel hors ligne';
-    orderPlanStatus = 'Backend indisponible. Lance pnpm run server pour chercher dans la base SQLite.';
+    orderPlanStatus = 'Service indisponible. Tes données restent sur cet appareil. Réessaie plus tard.';
     render();
     return;
   }
   restaurantRemoteMatches = await searchRestaurantsRemote(query, city, 80).catch(() => []);
-  backendStatus = `Backend SQLite connecté · ${health.learnedDishes} plat(s) appris · ${health.scans} scan(s) · ${health.contributions ?? 0} contribution(s)`;
   orderPlanStatus = `${restaurantRemoteMatches.length} restaurant(s) trouvé(s) côté backend.`;
   render();
 }
 
+async function copyText(text: string): Promise<boolean> {
+  try {
+    await navigator.clipboard.writeText(text);
+    return true;
+  } catch {
+    const dialog = showDialog('Copie manuelle', `<div class="dialog-content">
+      <p>Ton navigateur limite la copie automatique. Sélectionne le texte pour le copier.</p>
+      <textarea readonly rows="9" aria-label="Texte à copier">${escapeHtml(text)}</textarea></div>`);
+    dialog.querySelector('textarea')?.select();
+    return false;
+  }
+}
+
 async function copyCurrentOrderPlan(button: HTMLElement) {
   if (!currentRecord) return;
-  const restaurant = buildCurrentRestaurantMemory(false) ?? getActiveRestaurant();
-  await navigator.clipboard.writeText(buildOrderPlanText(currentRecord, restaurant));
+  if (selectedIds.size) return copySafeOrderPlan(button);
+  if (!await copyText(buildOrderPlanText(currentRecord, currentRecord.restaurant))) return;
   button.textContent = 'Plan copié';
   orderPlanStatus = 'Plan de commande copié dans le presse-papiers.';
 }
@@ -2651,8 +2524,9 @@ async function copyCurrentOrderPlan(button: HTMLElement) {
 async function copySafeOrderPlan(button: HTMLElement) {
   const plan = getCurrentSafeOrderPlan();
   if (!plan) return;
-  await navigator.clipboard.writeText(plan.shortText);
-  button.textContent = 'Plan sûr copié';
+  const total = selectedIds.size ? '\n\n' + subtotal(getSelection().map(item => item.menuItem)) : '';
+  if (!await copyText(plan.shortText + total)) return;
+  button.textContent = 'Plan copié';
   orderPlanStatus = 'Plan de commande copié dans le presse-papiers.';
 }
 
@@ -2679,13 +2553,13 @@ async function copyServerAssistantText(button: HTMLElement, kind: 'main' | 'comp
         ? assistant.answerSheet
         : assistant.mainScript.fullText;
 
-  await navigator.clipboard.writeText(text);
+  if (!await copyText(text)) return;
   button.textContent = kind === 'compact'
     ? 'Version courte copiée'
     : kind === 'emergency'
       ? 'Urgence copiée'
       : kind === 'answers'
-        ? 'Réanalyse copiée'
+        ? 'Réponses copiées'
         : 'Script copié';
   serverAssistantStatus = 'Script copié dans le presse-papiers.';
 }
@@ -2726,7 +2600,7 @@ function saveServerAssistantAnswersToRecord() {
   };
   saveScanRecord(currentRecord);
   history = loadHistory();
-  serverAssistantStatus = 'Réanalyse serveur enregistrée dans l’historique du scan.';
+  serverAssistantStatus = 'Réponses enregistrées dans l’historique du menu.';
   render();
 }
 
@@ -2734,26 +2608,27 @@ function saveServerAssistantAnswersToRecord() {
 async function queueContributionFromResult(itemId: string) {
   const result = findSingleResult(itemId) ?? findGroupRow(itemId)?.results[0];
   if (!result) return;
-  const restaurant = buildCurrentRestaurantMemory(false) ?? getActiveRestaurant();
-  const contribution = makeContributionFromAnalysis(result, restaurant);
+  const contribution = makeContributionFromAnalysis(result, currentRecord?.restaurant);
   queueCommunityContribution(contribution);
 }
 
 function queueContributionFromLearnedDish(learnedId: string) {
   const dish = learnedDishes.find((item) => item.id === learnedId);
   if (!dish) return;
-  const restaurant = buildCurrentRestaurantMemory(false) ?? getActiveRestaurant();
+  const restaurant = restaurantMemories.find(r => r.id === dish.restaurantId);
   const contribution = makeContributionFromLearnedDish(dish, restaurant);
   queueCommunityContribution(contribution);
 }
 
 function queueCommunityContribution(contribution: PublicDishContribution) {
   if (!isContributionShareable(contribution)) {
-    communityStatus = 'Contribution non partageable : ajoute une composition confirmée avec au moins un ingrédient reconnu.';
+    communityStatus = 'Ajoute au moins un ingrédient reconnu pour préparer le partage.';
+    announce(communityStatus);
     render();
     return;
   }
   communityQueue = enqueueCommunityContribution(contribution);
+  announce('Partage préparé. Retrouve-le dans Communauté.');
   communityStatus = `Contribution ajoutée à la file locale : ${summarizeContribution(contribution)}.`;
   render();
 }
@@ -2768,10 +2643,8 @@ async function syncCommunityDatabase() {
   render();
 
   const health = await pingBackend(2400);
-  backendHealth = health;
   if (!health?.ok) {
-    backendStatus = 'Backend SQLite optionnel hors ligne';
-    communityStatus = 'Backend indisponible. La file locale reste stockée hors ligne ; lance pnpm run server pour l’envoyer.';
+    communityStatus = 'Service indisponible. Tes données restent sur cet appareil. Réessaie plus tard.';
     render();
     return;
   }
@@ -2794,9 +2667,9 @@ async function syncCommunityDatabase() {
   if (publicDb) {
     publicDbCache = publicDb;
     saveCachedPublicDatabase(publicDb);
+    searchCommunityCache(communitySearch);
   }
 
-  await refreshBackendStatus(false);
   communityStatus = `Sync communauté terminée : ${pushed} envoyée(s), ${failed} échec(s), ${publicDbCache?.stats.contributions ?? 0} entrée(s) publiques en cache.`;
   render();
 }
@@ -2807,17 +2680,17 @@ async function fetchPublicDatabaseToCache() {
     render();
     return;
   }
-  communityStatus = 'Téléchargement de la base publique depuis le backend…';
+  communityStatus = 'Téléchargement de la base publique…';
   render();
   const publicDb = await fetchPublicDatabase();
   if (!publicDb) {
-    communityStatus = 'Base publique indisponible. Lance le backend local/communautaire ou réessaie plus tard.';
+    communityStatus = 'Base publique indisponible. Réessaie plus tard.';
     render();
     return;
   }
   publicDbCache = publicDb;
   saveCachedPublicDatabase(publicDb);
-  publicSearchResults = [];
+  searchCommunityCache(communitySearch);
   communityStatus = `Base publique téléchargée : ${publicDb.stats.contributions} plat(s), ${publicDb.stats.restaurants} restaurant(s).`;
   render();
 }
@@ -2837,10 +2710,12 @@ function importPublicDatabaseIntoLearnedMemory() {
   render();
 }
 
-function exportPublicDatabaseForGithub() {
-  const db = publicDbCache ?? buildPublicDatabaseExport(communityQueue);
-  downloadPublicDatabaseExport(db, `can-i-eat-it-public-db-${new Date().toISOString().slice(0, 10)}.json`);
-  communityStatus = 'Export JSON public généré. Ce fichier peut être publié dans un dépôt GitHub open-data.';
+function exportCommunityData() {
+  const local = getCommunityTab() === 'local';
+  const db = local ? buildPublicDatabaseExport(communityQueue) : publicDbCache;
+  if (!db) return;
+  downloadPublicDatabaseExport(db, `can-i-eat-it-${local ? 'contributions' : 'public-db'}-${new Date().toISOString().slice(0, 10)}.json`);
+  communityStatus = local ? 'Contributions exportées sans profil ni notes privées. Vérifie les noms et adresses avant de partager le fichier.' : 'Base publique exportée.';
   render();
 }
 
@@ -2874,20 +2749,17 @@ async function loadModerationQueue() {
     render();
     return;
   }
-  moderationStatus = 'Chargement des contributions depuis le backend…';
+  moderationStatus = 'Chargement des contributions…';
   render();
 
   const health = await pingBackend(2400);
-  backendHealth = health;
   if (health?.ok) {
     const remote = await fetchCommunityContributions('', 1200).catch(() => []);
     moderationItems = remote;
-    moderationStatus = `${remote.length} contribution(s) chargée(s) depuis le backend SQLite.`;
-    backendStatus = `Backend SQLite connecté · ${health.learnedDishes} plat(s) appris · ${health.scans} scan(s) · ${health.contributions ?? 0} contribution(s)`;
+    moderationStatus = `${remote.length} contribution(s) chargée(s) depuis le service de partage.`;
   } else {
     moderationItems = getModerationSourceItems();
-    backendStatus = 'Backend SQLite optionnel hors ligne';
-    moderationStatus = `Backend hors ligne : review locale avec ${moderationItems.length} contribution(s) depuis la file/cache.`;
+    moderationStatus = `Service hors ligne · vérification locale de ${moderationItems.length} contribution(s) depuis la file/cache.`;
   }
   render();
 }
@@ -2935,7 +2807,7 @@ function buildModerationNote(review: ModerationReview, status: ContributionStatu
     .filter((issue) => issue.severity !== 'info')
     .map((issue) => `${qualityIssueSeverityLabel(issue.severity)}: ${issue.message}`)
     .join(' / ');
-  return [`V12 review -> ${communityStatusLabel(status)}.`, issues].filter(Boolean).join(' ');
+  return [`review -> ${communityStatusLabel(status)}.`, issues].filter(Boolean).join(' ');
 }
 
 async function moderateContributionStatus(id: string, status: ContributionStatus, trustScore?: number, silent = false) {
@@ -2995,7 +2867,7 @@ async function copyModerationSummary(id: string) {
   const review = buildModerationReviews(getModerationSourceItems()).find((entry) => entry.contribution.id === id)
     ?? buildModerationReviews([item])[0];
   const text = [
-    `Can I Eat It — fiche modération V12`,
+    `Can I Eat It — fiche de modération`,
     `Plat : ${item.dishName}`,
     `Restaurant : ${[item.restaurantName, item.restaurantCity, item.restaurantAddress].filter(Boolean).join(' · ') || 'non renseigné'}`,
     `Statut actuel : ${communityStatusLabel(item.status)} (${item.trustScore}/100)`,
@@ -3003,7 +2875,7 @@ async function copyModerationSummary(id: string) {
     `Ingrédients : ${item.ingredientIds.map((ingredientId) => getIngredientById(ingredientId)).filter((ingredient): ingredient is Ingredient => Boolean(ingredient)).map(ingredientDisplayLabel).join(', ') || 'aucun'}`,
     `Points qualité : ${review.issues.map((issue) => `${qualityIssueSeverityLabel(issue.severity)} - ${issue.message}`).join(' | ') || 'aucun'}`,
   ].join('\n');
-  await navigator.clipboard.writeText(text);
+  if (!await copyText(text)) return;
   moderationStatus = 'Fiche modération copiée.';
   render();
 }
@@ -3041,7 +2913,7 @@ function getActiveProfile(): UserProfile {
 function getEnabledProfiles(): UserProfile[] {
   if (settings.mode === 'single') return [getActiveProfile()];
   const selected = profiles.filter((profile) => settings.enabledProfileIds.includes(profile.id ?? ''));
-  return selected.length ? selected : [getActiveProfile()];
+  return (selected.length ? selected : [getActiveProfile()]).map(profile => ({ ...profile, enabled: true }));
 }
 
 function filterResults(items: AnalysisResult[]): AnalysisResult[] {
@@ -3083,7 +2955,7 @@ function normalizeSettings(value: AppSettings): AppSettings {
     ...DEFAULT_SETTINGS,
     ...value,
     activeProfileId,
-    enabledProfileIds: enabledProfileIds.length ? enabledProfileIds : [activeProfileId],
+    enabledProfileIds: uniqueStrings([...enabledProfileIds, activeProfileId]),
   };
 }
 
@@ -3146,9 +3018,124 @@ function uniqueStrings(values: string[]): string[] {
   return Array.from(new Set(values));
 }
 
-function getProfileNameForResult(result: AnalysisResult): string {
-  return result.safeFor[0] || 'Profil';
+function resetReader() {
+  menuText = selectedImageName = imagePreview = ocrZoneDraft = ocrStatus = readError = '';
+  selectedImageFile = ocrReport = null;
+  translationOpen = diagnosticOpen = false;
+  activeSource = 'manual';
+  resetTranslationState();
 }
+
+function savePreferences(next: UserProfile) {
+  profiles = profiles.map(item => item.id === next.id ? next : item);
+  saveProfiles(profiles);
+  reanalyzeCurrentState();
+  render();
+}
+
+function showProfiles() {
+  const active = getActiveProfile();
+  const dialog = showDialog('Mes profils', `<div class="dialog-content profiles-list">
+    ${profiles.map(p => `<button data-id="${escapeHtml(p.id ?? '')}">${icon('UserRound')} ${escapeHtml(p.name)} ${p.id === active.id ? icon('Check') : ''}</button>`).join('')}
+    <a href="#/profile">${icon('Settings2')} Gérer mes profils ${icon('ChevronRight')}</a>
+    <a href="#/profile/history">${icon('History')} Historique ${icon('ChevronRight')}</a>
+    <a href="#/profile/privacy">${icon('LockKeyhole')} Données et confidentialité ${icon('ChevronRight')}</a>
+  </div>`);
+  dialog.addEventListener('click', e => {
+    const id = (e.target as Element).closest<HTMLElement>('[data-id]')?.dataset.id;
+    if (!id) return;
+    if (id === settings.activeProfileId) return dialog.close();
+    settings.activeProfileId = id;
+    persistSettings();
+    reanalyzeCurrentState();
+    dialog.close();
+    render();
+  });
+}
+
+async function readFile(file: File, camera = false) {
+  if (reading) return;
+  const pdf = file.type === 'application/pdf' || /[.]pdf$/i.test(file.name);
+  if (!pdf && !/^image\/(png|jpe?g|webp|heic|heif)$/i.test(file.type)) {
+    readError = 'Format non reconnu. Utilise une photo JPG, PNG ou WEBP, ou un document PDF.';
+    render();
+    return;
+  }
+  if (file.size > 15 * 1024 * 1024) {
+    readError = 'Fichier trop lourd. Choisis un fichier de 15 Mo maximum.';
+    render();
+    return;
+  }
+  if (menuText.trim() && menuText !== currentRecord?.rawText && !confirmDestructive('Remplacer le texte en cours par cette lecture ?')) return;
+  const previous = selectedImageName;
+  const previousStatus = ocrStatus;
+  reading = true;
+  readError = '';
+  readingProgress = 0;
+  selectedImageName = file.name;
+  ocrStatus = 'Préparation du menu…';
+  render();
+  function progress(label: string, value: number) {
+    readingProgress = value;
+    ocrStatus = label + ' · ' + Math.round(value * 100) + ' %';
+    const bar = document.querySelector<HTMLProgressElement>('.working progress');
+    const line = document.querySelector('.working .status-line');
+    if (line) line.textContent = ocrStatus;
+    if (bar) bar.value = value;
+  }
+  try {
+    let text: string, preview = '';
+    if (pdf) {
+      const { readMenuPdf } = await import('./engine/pdf');
+      text = await readMenuPdf(file, progress);
+    } else {
+      preview = await fileToImagePreview(file);
+      const result = await readMenuImageAdvanced(file, p => progress(p.status, p.progress));
+      text = result.text;
+    }
+    if (!text.trim()) throw new Error('Aucun texte détecté. Essaie une autre photo ou saisis le menu.');
+    if (text.length > 80000) throw new Error('Document trop long. Importe le menu en plusieurs parties.');
+    resetReader();
+    menuText = text;
+    selectedImageName = file.name;
+    selectedImageFile = file;
+    imagePreview = preview;
+    activeSource = camera ? 'camera' : pdf ? 'pdf' : 'image-ocr';
+    ocrReport = buildOcrAdvancedReport(text, parseMenuText(text), file.name);
+    ocrZoneDraft = buildOcrZoneDraft(text, ocrReport);
+    ocrStatus = `${ocrReport.menuItemsDetected} plats détectés · ${ocrReport.priceCount} prix · Vérifie les ingrédients.`;
+    readerTab = 'text';
+  } catch (error) {
+    selectedImageName = previous;
+    ocrStatus = previousStatus;
+    readError = error instanceof Error ? error.message : 'Lecture impossible. Essaie une photo plus nette.';
+  } finally {
+    reading = false;
+    render();
+  }
+}
+
+for (const name of ['dragover', 'dragleave', 'drop'] as const) {
+  app.addEventListener(name, event => {
+    const area = document.getElementById('dropArea');
+    if (!area || !event.dataTransfer?.types.includes('Files')) return;
+    event.preventDefault();
+    area.classList.toggle('dragging', name === 'dragover');
+    if (name === 'drop' && event.dataTransfer.files[0]) void readFile(event.dataTransfer.files[0]);
+  });
+}
+app.addEventListener('paste', event => {
+  const file = event.clipboardData?.files[0];
+  if (getAppView() !== 'scanner' || !file) return;
+  event.preventDefault();
+  void readFile(file);
+});
+app.addEventListener('toggle', event => {
+  const target = event.target as HTMLDetailsElement;
+  if (!target.isConnected) return;
+  if (target.id === 'translation') translationOpen = target.open;
+  if (target.id === 'diagnostic') diagnosticOpen = target.open;
+}, true);
 
 app.addEventListener('click', async (event) => {
   const target = event.target as HTMLElement;
@@ -3157,86 +3144,125 @@ app.addEventListener('click', async (event) => {
 
   const action = button.dataset.action;
 
-  if (action === 'onboarding-next') {
-    syncActiveProfileFromDom();
-    onboardingStep = Math.min(3, onboardingStep + 1);
+  if (action === 'clear-filters') {
+    settings.statusFilter = 'all';
+    settings.resultSearch = '';
+    persistSettings();
     render();
     return;
   }
-
-  if (action === 'onboarding-back') {
-    syncActiveProfileFromDom();
-    onboardingStep = Math.max(0, onboardingStep - 1);
-    render();
-    return;
-  }
-
-  if (action === 'onboarding-skip' || action === 'onboarding-finish') {
-    syncActiveProfileFromDom();
-    completeOnboarding();
-    onboardingRequired = false;
-    onboardingStep = 0;
+  if (action === 'edit-menu' && currentRecord) {
+    if (reading) return announce('Attends la fin de la lecture du menu.');
+    if (menuText !== currentRecord.rawText) {
+      if (menuText.trim() && !confirmDestructive('Remplacer le texte en cours par le menu analysé ?')) return;
+      resetReader();
+      menuText = currentRecord.rawText;
+    }
+    activeSource = currentRecord.source;
+    readerTab = 'text';
     navigateToView('scanner');
     return;
   }
-
+  if (action === 'toggle-dish') {
+    const id = button.dataset.itemId!;
+    const status = settings.mode === 'group' ? findGroupRow(id)?.aggregateStatus : findSingleResult(id)?.status;
+    if (!status || status === 'blocked') return;
+    const before = button.getBoundingClientRect().top;
+    const wasOpen = button.parentElement?.querySelector('details')?.open;
+    if (!selectedIds.delete(id)) selectedIds.add(id);
+    serverAnswers = {};
+    serverAssistantStatus = '';
+    render();
+    const next = app.querySelector<HTMLElement>(`.dish-bookmark[data-item-id="${id}"]`);
+    if (next && button.classList.contains('dish-bookmark')) {
+      if (wasOpen) next.parentElement?.querySelector('details')?.setAttribute('open', '');
+      window.scrollBy(0, next.getBoundingClientRect().top - before);
+      next.focus({preventScroll:true});
+    }
+    announce(selectedIds.has(id) ? 'Plat ajouté à ma sélection' : 'Plat retiré de ma sélection');
+    return;
+  }
+  if (action === 'reader-tab') {
+    readerTab = button.dataset.tab as MenuInput;
+    readError = '';
+    render();
+    if (readerTab === 'text') document.getElementById('menuText')?.focus({preventScroll:true});
+    return;
+  }
+  if (action === 'profiles') return showProfiles();
+  if (action === 'open-preferences') return editPreferences(getActiveProfile(),button.dataset.panel!,savePreferences);
+  if (action === 'quick-rule') {
+    const profile = getActiveProfile();
+    savePreferences({...profile, rules: toggleDiet(profile.rules, button.dataset.rule as RuleId)});
+    document.querySelector<HTMLElement>(`[data-rule="${button.dataset.rule}"]`)?.focus({preventScroll:true});
+    return;
+  }
+  if (action === 'browse-file') return document.getElementById(readerTab === 'pdf' ? 'pdfInput' : 'imageInput')?.click();
+  if (action === 'zoom') {
+    showDialog('Photo du menu', `<img class="menu-preview" src="${imagePreview}" alt="Menu original">`);
+    return;
+  }
+  if (action === 'reset-input' || action === 'new-scan') {
+    if (menuText.trim() && menuText !== currentRecord?.rawText && !confirmDestructive('Effacer le texte en cours ?')) return;
+    resetReader();
+    readerTab = action === 'new-scan' ? 'photo' : 'text';
+    navigateToView('scanner');
+    return;
+  }
+  if (action === 'toggle-examples') {
+    examplesExpanded = !examplesExpanded;
+    render();
+    return;
+  }
   if (action === 'sample') {
-    const sample = SAMPLE_MENUS.find((item) => item.id === button.dataset.sampleId);
-    if (!sample) return;
+    const sample = examples.find(item => item.id === button.dataset.sampleId);
+    if (!sample || reading) return;
+    if (menuText.trim() && activeSource !== 'sample' && menuText !== currentRecord?.rawText && !confirmDestructive('Remplacer ton texte par cet exemple ?')) return;
+    resetReader();
     menuText = sample.text;
+    readerTab = 'text';
     activeSource = 'sample';
-    selectedImageFile = null;
-    selectedImageName = '';
-    imagePreview = '';
-    ocrStatus = '';
-    ocrReport = null;
-    ocrZoneDraft = '';
-    resetTranslationState();
     render();
+    document.querySelector('.reader')?.scrollIntoView({block:'nearest'});
     return;
   }
-
   if (action === 'capture-camera') {
-    const file = await captureMenuPhoto();
-    if (!file) {
-      ocrStatus = 'Caméra native indisponible ici. Utilise le bouton import/photo.';
-      render();
-      return;
+    const file = await takePhoto();
+    if (file) await readFile(file, true);
+    return;
+  }
+  if (action === 'run-ocr' && selectedImageFile) return readFile(selectedImageFile, activeSource === 'camera');
+  if (action === 'show-translation') {
+    translationOpen = true;
+    if (menuText.trim()) translationReport = buildMenuTranslationReport(menuText, translationSourceLanguage);
+    render();
+    document.getElementById('translation')?.scrollIntoView({block:'start'});
+    return;
+  }
+  if (action === 'export-profiles') {
+    try {
+      downloadProfiles(profiles);
+    } catch (error) {
+      announce(error instanceof Error ? error.message : 'Export impossible.');
     }
-    selectedImageFile = file;
-    selectedImageName = file.name;
-    imagePreview = await fileToImagePreview(file);
-    activeSource = 'camera';
-    ocrStatus = 'Photo caméra chargée. Lance l’OCR.';
-    ocrReport = null;
-    ocrZoneDraft = '';
-    resetTranslationState();
+    return;
+  }
+  if (action === 'import-profiles') return document.getElementById('profileFile')?.click();
+  if (action === 'remove-scan') {
+    const id = button.dataset.recordId!;
+    if (!confirmDestructive('Supprimer ce menu de l’historique ?')) return;
+    history = removeScanRecord(id);
+    if (currentRecord?.id === id) clearCurrentAnalysis();
     render();
     return;
   }
-
-  if (action === 'run-ocr') {
-    if (!selectedImageFile) return;
-
-    ocrStatus = 'OCR en cours…';
-    render();
-
-    try {
-      const ocrResult = await readMenuImageAdvanced(selectedImageFile, (progress) => {
-        ocrStatus = `${progress.status} ${Math.round(progress.progress * 100)}%`;
-        const statusLine = document.querySelector('.status-line');
-        if (statusLine) statusLine.textContent = ocrStatus;
-      });
-      menuText = ocrResult.text;
-      ocrReport = ocrResult.report;
-      ocrZoneDraft = buildOcrZoneDraft(menuText, ocrReport);
-      activeSource = activeSource === 'camera' ? 'camera' : 'image-ocr';
-      ocrStatus = `OCR terminé · ${summarizeOcrReport(ocrReport)}`;
-      resetTranslationState('OCR terminé : lance la traduction V12 si le menu contient des termes étrangers.');
-    } catch (error) {
-      ocrStatus = `OCR impossible : ${error instanceof Error ? error.message : 'erreur inconnue'}`;
-    }
-    render();
+  if (action === 'filter-status') {
+    const status = button.dataset.status as DecisionStatus;
+    settings.statusFilter = getResultsTab() === 'dishes' && settings.statusFilter === status ? 'all' : status;
+    settings.resultSearch = '';
+    persistSettings();
+    if (getResultsTab() === 'dishes') render();
+    else location.hash = '#/results/dishes';
     return;
   }
 
@@ -3255,7 +3281,7 @@ app.addEventListener('click', async (event) => {
     ocrZoneDraft = buildOcrZoneDraft(menuText, ocrReport);
     ocrStatus = `Texte nettoyé · ${summarizeOcrReport(ocrReport)}`;
     activeSource = 'manual';
-    resetTranslationState('Texte OCR nettoyé : traduction V12 à relancer si besoin.');
+    resetTranslationState('Texte OCR nettoyé : traduction à relancer si besoin.');
     render();
     return;
   }
@@ -3266,9 +3292,9 @@ app.addEventListener('click', async (event) => {
     const items = parseMenuText(menuText);
     ocrReport = buildOcrAdvancedReport(menuText, items, selectedImageName || undefined);
     ocrZoneDraft = buildOcrZoneDraft(menuText, ocrReport);
-    ocrStatus = `Preview appliquée · ${summarizeOcrReport(ocrReport)}`;
+    ocrStatus = `Aperçu appliqué · ${summarizeOcrReport(ocrReport)}`;
     activeSource = 'manual';
-    resetTranslationState('Preview OCR appliquée : traduction V12 à relancer si besoin.');
+    resetTranslationState('Preview OCR appliquée : traduction à relancer si besoin.');
     render();
     return;
   }
@@ -3297,7 +3323,7 @@ app.addEventListener('click', async (event) => {
     ocrReport = buildOcrAdvancedReport(menuText, items, selectedImageName || undefined);
     ocrStatus = 'Zone fusionnée au menu complet.';
     activeSource = 'manual';
-    resetTranslationState('Zone OCR fusionnée : traduction V12 à relancer si besoin.');
+    resetTranslationState('Zone OCR fusionnée : traduction à relancer si besoin.');
     render();
     return;
   }
@@ -3341,7 +3367,7 @@ app.addEventListener('click', async (event) => {
 
   if (action === 'copy-translated-menu') {
     if (!translationReport) return;
-    await navigator.clipboard.writeText(translationReport.analysisText);
+    if (!await copyText(translationReport.analysisText)) return;
     translationStatus = 'Texte traduit/enrichi copié.';
     render();
     return;
@@ -3354,24 +3380,27 @@ app.addEventListener('click', async (event) => {
   }
 
   if (action === 'analyze') {
-    analyzeCurrentMenu(activeSource === 'image-ocr' || activeSource === 'camera' ? activeSource : 'manual');
+    syncMenuTextFromDom();
+    analyzeCurrentMenu();
     return;
   }
 
   if (action === 'set-mode') {
+    if (settings.mode === button.dataset.mode) return;
     settings.mode = button.dataset.mode === 'group' ? 'group' : 'single';
+    reanalyzeCurrentState();
     persistSettings();
     render();
     return;
   }
 
-  if (action === 'new-profile') {
+  if (action === 'new-profile' || action === 'add-member') {
     syncActiveProfileFromDom();
     const profileId = `profile-${Date.now()}`;
     const profile: UserProfile = {
       ...DEFAULT_PROFILE,
       id: profileId,
-      name: 'Nouveau profil',
+      name: 'Profil ' + (profiles.length + 1),
       rules: [],
       allergens: [],
       intolerances: [],
@@ -3384,7 +3413,11 @@ app.addEventListener('click', async (event) => {
     saveProfiles(profiles);
     persistSettings();
     reanalyzeCurrentState();
-    render();
+    if (action === 'add-member') navigateToView('profile');
+    else {
+      render();
+      document.querySelector<HTMLInputElement>('#profileName')?.select();
+    }
     return;
   }
 
@@ -3437,7 +3470,7 @@ app.addEventListener('click', async (event) => {
 
   if (action === 'clear-all-local-data') {
     if (!confirmDestructive('Effacer définitivement les profils, scans, restaurants, corrections et caches de cette app ?')) return;
-    clearAllLocalData();
+    if (!clearAllLocalData()) return announce('Effacement incomplet. Vérifie le stockage de ce navigateur.');
     window.location.hash = '#/scanner';
     window.location.reload();
     return;
@@ -3445,11 +3478,8 @@ app.addEventListener('click', async (event) => {
 
   if (action === 'clear-results') {
     if (!confirmDestructive('Effacer les résultats de l’analyse en cours ?')) return;
-    results = [];
-    groupRows = [];
-    offLookups = {};
-    currentRecord = null;
-    render();
+    clearCurrentAnalysis();
+    navigateToView('scanner');
     return;
   }
 
@@ -3457,21 +3487,43 @@ app.addEventListener('click', async (event) => {
     if (!confirmDestructive('Effacer tout l’historique des scans sur cet appareil ?')) return;
     clearHistory();
     history = [];
+    clearCurrentAnalysis();
     render();
     return;
   }
 
   if (action === 'refresh-backend') {
-    syncStatus = 'Test du backend local…';
+    syncStatus = 'Vérification de la connexion…';
     render();
-    await refreshBackendStatus(false);
-    syncStatus = backendHealth?.ok ? 'Backend SQLite joignable.' : 'Backend hors ligne. Lance pnpm run server pour activer SQLite.';
+    syncStatus = (await pingBackend())?.ok ? 'Synchronisation disponible.' : 'Service indisponible. Tes données restent sur cet appareil.';
     render();
     return;
   }
 
   if (action === 'sync-backend') {
     await syncLearningWithBackend();
+    return;
+  }
+
+  if (action === 'attach-restaurant-scan') {
+    const activeRestaurant = getActiveRestaurant();
+    if (!activeRestaurant || !currentRecord) return;
+    currentRecord = { ...currentRecord, restaurant: activeRestaurant };
+    reanalyzeCurrentState();
+    saveScanRecord(currentRecord);
+    history = loadHistory();
+    orderPlanStatus = `Menu associé à ${activeRestaurant.name} sur cet appareil.`;
+    render();
+    return;
+  }
+
+  if (action === 'new-restaurant') {
+    activeRestaurantId = '';
+    saveActiveRestaurantId('');
+    restaurantDraft = createRestaurantDraft(null);
+    orderPlanStatus = '';
+    render();
+    document.getElementById('restaurantName')?.focus();
     return;
   }
 
@@ -3620,8 +3672,8 @@ app.addEventListener('click', async (event) => {
     return;
   }
 
-  if (action === 'community-export-github-json') {
-    exportPublicDatabaseForGithub();
+  if (action === 'community-export-json') {
+    exportCommunityData();
     return;
   }
 
@@ -3751,12 +3803,7 @@ app.addEventListener('click', async (event) => {
     removeLearnedDish(id);
     learnedDishes = getLearnedDishes();
     syncStatus = 'Correction oubliée localement.';
-    void deleteRemoteLearnedDish(id);
-    if (results.length > 0 || groupRows.length > 0) {
-      const items = parseMenuText(menuText);
-      results = analyzeMenuItems(items, getActiveProfile());
-      groupRows = analyzeMenuForGroup(items, getEnabledProfiles());
-    }
+    reanalyzeCurrentState();
     render();
     return;
   }
@@ -3764,27 +3811,18 @@ app.addEventListener('click', async (event) => {
   if (action === 'load-history') {
     const record = history.find((item) => item.id === button.dataset.recordId);
     if (!record) return;
+    if (reading) return announce('Attends la fin de la lecture du menu.');
+    if (menuText.trim() && menuText !== currentRecord?.rawText && !confirmDestructive('Remplacer le texte en cours par ce menu ?')) return;
+    resetReader();
     menuText = record.rawText;
-    results = record.results;
-    groupRows = record.groupRows ?? [];
+    readerTab = 'text';
     currentRecord = record;
     activeSource = record.source;
-    resetTranslationState('Historique chargé : traduction V12 à relancer si besoin.');
-    serverAnswers = {};
-    serverAssistantStatus = '';
-    if (record.restaurant) {
-      restaurantMemories = upsertRestaurantMemory(record.restaurant);
-      activeRestaurantId = record.restaurant.id;
-      saveActiveRestaurantId(activeRestaurantId);
-      restaurantDraft = createRestaurantDraft(record.restaurant);
-    }
-    if (record.profiles?.length) {
-      profiles = record.profiles;
-      settings.enabledProfileIds = record.profiles.map((profile) => profile.id ?? '').filter(Boolean);
-      settings.activeProfileId = record.profile.id ?? settings.activeProfileId;
-      persistSettings();
-      saveProfiles(profiles);
-    }
+    offLookups = {};
+    settings.resultSearch = '';
+    settings.statusFilter = 'all';
+    persistSettings();
+    reanalyzeCurrentState();
     navigateToView('results');
     return;
   }
@@ -3794,7 +3832,7 @@ app.addEventListener('click', async (event) => {
     if (!itemId) return;
     const result = findSingleResult(itemId);
     const text = result?.askServerQuestions.join('\n') || 'Aucune question nécessaire.';
-    await navigator.clipboard.writeText(text);
+    if (!await copyText(text)) return;
     button.textContent = 'Copié';
     return;
   }
@@ -3804,14 +3842,15 @@ app.addEventListener('click', async (event) => {
     if (!itemId) return;
     const row = findGroupRow(itemId);
     const text = uniqueStrings(row?.results.flatMap((result) => result.askServerQuestions) ?? []).join('\n') || 'Aucune question nécessaire.';
-    await navigator.clipboard.writeText(text);
+    if (!await copyText(text)) return;
     button.textContent = 'Copié';
     return;
   }
 
   if (action === 'copy-question-sheet') {
     if (!currentRecord) return;
-    await navigator.clipboard.writeText(buildQuestionSheet(currentRecord));
+    const sheet = selectedIds.size ? getCurrentServerAssistantBundle()?.mainScript.fullText : buildQuestionSheet(currentRecord);
+    if (!sheet || !await copyText(sheet)) return;
     button.textContent = 'Questions copiées';
     return;
   }
@@ -3827,33 +3866,40 @@ app.addEventListener('click', async (event) => {
     const result = findSingleResult(itemId);
     if (!result) return;
 
-    offLookups[itemId] = 'Recherche Open Food Facts en cours…';
-    render();
+    button.textContent = 'Recherche en cours…';
     const lookup = await lookupOpenFoodFacts(result.menuItem.rawName).catch(() => null);
+    if (!button.isConnected) return;
     if (!lookup) {
       offLookups[itemId] = 'Aucune source produit exploitable trouvée. Pour un plat restaurant, la confirmation serveur reste prioritaire.';
     } else {
-      const urlPart = lookup.url ? `<br><a href="${escapeHtml(lookup.url)}" target="_blank" rel="noreferrer">Ouvrir la fiche source</a>` : '';
+      const urlPart = lookup.url && /^https:\/\/(?:[\w-]+\.)?openfoodfacts\.org\//i.test(lookup.url) ? `<br><a href="${escapeHtml(lookup.url)}" target="_blank" rel="noreferrer">Ouvrir la fiche source</a>` : '';
       offLookups[itemId] = `Source ${lookup.source} · confiance ${lookup.confidence}<br><strong>Ingrédients trouvés :</strong> ${escapeHtml(lookup.ingredients.join(', ') || 'non renseignés')}<br><strong>Allergènes :</strong> ${escapeHtml(lookup.allergens.join(', ') || 'non renseignés')}${urlPart}`;
     }
-    render();
+    const actions = button.closest('.result-actions-drawer')!;
+    actions.previousElementSibling?.closest('.lookup-box')?.remove();
+    actions.insertAdjacentHTML('beforebegin', `<div class="lookup-box">${offLookups[itemId]}</div>`);
+    button.textContent = 'Chercher sur Open Food Facts';
   }
 });
 
 app.addEventListener('change', async (event) => {
   const target = event.target as HTMLInputElement | HTMLSelectElement;
 
-  if (target.id === 'imageInput' && target instanceof HTMLInputElement) {
+  if (target instanceof HTMLInputElement && target.type === 'file') {
     const file = target.files?.[0];
+    target.value = '';
     if (!file) return;
-    selectedImageFile = file;
-    imagePreview = await fileToImagePreview(file);
-    selectedImageName = file.name;
-    activeSource = 'image-ocr';
-    ocrStatus = 'Image chargée. Lance l’OCR ou copie le texte manuellement.';
-    ocrReport = null;
-    ocrZoneDraft = '';
-    resetTranslationState();
+    if (target.id !== 'profileFile') return readFile(file, target.id === 'cameraInput');
+    try {
+      const transfer = await importProfiles(file, profiles);
+      profiles = transfer.profiles;
+      saveProfiles(profiles);
+      persistSettings();
+      reanalyzeCurrentState();
+      profileTransferStatus = `Profils ajoutés : ${transfer.added} · Déjà présents : ${transfer.skipped}.`;
+    } catch (error) {
+      profileTransferStatus = error instanceof Error ? error.message : 'Import impossible.';
+    }
     render();
     return;
   }
@@ -3867,13 +3913,6 @@ app.addEventListener('change', async (event) => {
 
   if (target.id === 'statusFilter' && target instanceof HTMLSelectElement) {
     settings.statusFilter = target.value as AppSettings['statusFilter'];
-    persistSettings();
-    render();
-    return;
-  }
-
-  if (target.id === 'resultSearch' && target instanceof HTMLInputElement) {
-    settings.resultSearch = target.value;
     persistSettings();
     render();
     return;
@@ -3952,25 +3991,28 @@ app.addEventListener('change', async (event) => {
       settings.enabledProfileIds.push(settings.activeProfileId);
     }
     persistSettings();
-    if (results.length > 0 || groupRows.length > 0) analyzeCurrentMenu(activeSource);
-    else render();
+    reanalyzeCurrentState();
+    render();
     return;
   }
 
   if (target.matches('input[data-kind], #strictness')) {
     enforceExclusiveDietRule(target);
     syncActiveProfileFromDom();
-    if (results.length > 0 || groupRows.length > 0) {
-      const items = parseMenuText(menuText);
-      results = analyzeMenuItems(items, getActiveProfile());
-      groupRows = analyzeMenuForGroup(items, getEnabledProfiles());
-    }
+    reanalyzeCurrentState();
     render();
   }
 });
 
 app.addEventListener('input', (event) => {
   const target = event.target as HTMLInputElement | HTMLTextAreaElement;
+
+  if (target.id === 'resultSearch') {
+    settings.resultSearch = target.value;
+    persistSettings();
+    renderPreservingInput(target);
+    return;
+  }
 
   if (target.id === 'communitySearch') {
     searchCommunityCache(target.value);
@@ -4015,18 +4057,26 @@ app.addEventListener('input', (event) => {
 
   if (target.id === 'ocrZoneDraft') {
     ocrZoneDraft = target.value;
+    for (const action of ['analyze-ocr-zone','merge-ocr-zone','clear-ocr-zone']) {
+      const btn = document.querySelector<HTMLButtonElement>(`[data-action="${action}"]`);
+      if (btn) btn.disabled = !ocrZoneDraft.trim();
+    }
     return;
   }
 
   if (target.id === 'menuText') {
     menuText = target.value;
-    activeSource = 'manual';
+    if (!selectedImageFile) activeSource = 'manual';
     translationReport = null;
-    translationStatus = 'Texte modifié : traduction V12 à relancer si besoin.';
+    translationStatus = '';
+    readError = '';
+    ocrReport = null;
+    document.querySelector('.reader .error')?.remove();
     return;
   }
   if (['profileName', 'forbiddenTerms', 'cautionTerms'].includes(target.id)) {
     syncActiveProfileFromDom();
+    reanalyzeCurrentState();
   }
 });
 
@@ -4065,4 +4115,3 @@ window.addEventListener('hashchange', () => {
 
 reanalyzeCurrentState();
 render();
-if (backendConfigured) void refreshBackendStatus(true);

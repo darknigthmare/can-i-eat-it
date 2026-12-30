@@ -9,19 +9,19 @@ export function downloadScanAsJson(record: ScanRecord): void {
   document.body.appendChild(link);
   link.click();
   link.remove();
-  URL.revokeObjectURL(url);
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
 export function buildQuestionSheet(record: ScanRecord): string {
   const lines = [
     `Can I Eat It — questions restaurant`,
     `Date : ${new Date(record.createdAt).toLocaleString('fr-FR')}`,
-    `Profil : ${record.profile.name}`,
+    `Profil · ${record.groupRows?.length ? record.profiles?.map(p => p.name).join(', ') : record.profile.name}`,
     `Restaurant : ${record.restaurant?.name ?? 'non renseigné'}`,
     '',
   ];
 
-  for (const result of record.results) {
+  for (const result of record.groupRows?.length ? [] : record.results) {
     if (result.askServerQuestions.length === 0) continue;
     lines.push(`## ${result.menuItem.rawName}`);
     for (const question of result.askServerQuestions) {

@@ -1,35 +1,35 @@
-const CACHE_NAME = 'can-i-eat-it-v13-cache';
-const STATIC_ASSETS = ['/', '/index.html', '/manifest.webmanifest', '/icon.svg'];
+// The production build injects self.precache with the exact files of this release.
+if (self.precache) {
+  const prefix = 'can-i-eat-it-static-';
+  const cacheName = prefix + self.precache.version;
+  const assets = new Set(self.precache.paths);
 
-self.addEventListener('install', (event) => {
-  event.waitUntil(caches.open(CACHE_NAME).then((cache) => cache.addAll(STATIC_ASSETS)).catch(() => undefined));
-  self.skipWaiting();
-});
+  self.addEventListener('install', event => {
+    // A partial download cannot replace a working offline installation.
+    event.waitUntil(caches.open(cacheName).then(cache =>
+      cache.addAll([...assets].map(path => new Request(path, { cache: 'reload' })))
+    ));
+  });
 
-self.addEventListener('activate', (event) => {
-  event.waitUntil(
-    caches.keys().then((keys) => Promise.all(keys.filter((key) => key !== CACHE_NAME).map((key) => caches.delete(key))))
-  );
-  self.clients.claim();
-});
+  self.addEventListener('activate', event => {
+    event.waitUntil((async () => {
+      const keys = await caches.keys();
+      await Promise.all(keys
+        .filter(key => key !== cacheName && (key.startsWith(prefix) || /^can-i-eat-it-v\d+-cache$/.test(key)))
+        .map(key => caches.delete(key)));
+      await self.clients.claim();
+    })());
+  });
 
-self.addEventListener('fetch', (event) => {
-  if (event.request.method !== 'GET') return;
-  const requestUrl = new URL(event.request.url);
-  if (requestUrl.origin !== self.location.origin) return;
-
-  event.respondWith(
-    fetch(event.request).then((response) => {
-      if (response.ok && response.type === 'basic') {
-        const copy = response.clone();
-        caches.open(CACHE_NAME).then((cache) => cache.put(event.request, copy)).catch(() => undefined);
-      }
-      return response;
-    }).catch(async () => {
-      const cached = await caches.match(event.request);
-      if (cached) return cached;
-      if (event.request.mode === 'navigate') return (await caches.match('/index.html')) || Response.error();
-      return Response.error();
-    })
-  );
-});
+  self.addEventListener('fetch', event => {
+    const { request } = event;
+    if (request.method !== 'GET' || request.headers.has('authorization')) return;
+    const url = new URL(request.url);
+    if (url.origin !== self.location.origin) return;
+    const path = url.pathname === '/' ? '/index.html' : url.pathname;
+    if (!assets.has(path)) return;
+    event.respondWith(caches.open(cacheName).then(async cache =>
+      (await cache.match(path)) || fetch(request)
+    ));
+  });
+}

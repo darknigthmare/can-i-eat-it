@@ -11,13 +11,43 @@ import type {
   IngredientTag,
   MatchedDish,
   MenuItem,
+  RestaurantMemory,
   RuleId,
   UserProfile,
 } from '../types';
-import { findLearnedDishForText, ingredientsFromLearnedDish } from './learning';
+import { getLearnedDishes, ingredientsFromLearnedDish } from './learning';
+import { GLOSSARY } from './menuTranslation';
 import { includesAny, normalizeText, unique } from './text';
 
 const INGREDIENT_BY_ID = new Map(INGREDIENTS.map((ingredient) => [ingredient.id, ingredient]));
+
+// Keep unambiguous aliases first. Some glossary entries group several possible meats or fish.
+const INGREDIENT_TERMS = new Map(INGREDIENTS.map((ingredient) => [ingredient, new Set(ingredient.names.map((name) => normalizeText(name).replace(/-/g, ' ')))]));
+const KNOWN_TERMS = new Set([...INGREDIENT_TERMS.values()].flatMap((terms) => [...terms]));
+for (const entry of GLOSSARY) {
+  if (entry.category !== 'ingredient' || !entry.ingredientIds?.length) continue;
+  const ingredient = INGREDIENT_BY_ID.get(entry.ingredientIds[0]);
+  if (!ingredient) continue;
+  for (const name of Object.values(entry.terms).flat()) {
+    const term = normalizeText(name);
+    // Turkish « un » means flour but is also the French indefinite article.
+    if (term === 'un' || KNOWN_TERMS.has(term)) continue;
+    INGREDIENT_TERMS.get(ingredient)?.add(term);
+  }
+}
+
+const INGREDIENT_PATTERNS = [...INGREDIENT_TERMS].map(([ingredient, terms]) => {
+  const pattern = [...terms].map((term) => {
+    const escaped = escapeRegex(term);
+    if (term === '牛') return '牛(?!乳)';
+    if (/[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]/u.test(term)) return escaped;
+    return '(?:^|\\s)' + escaped + (/[a-z]$/.test(term) ? 's?' : '') + '(?=\\s|$)';
+  }).join('|');
+  return { ingredient, pattern: new RegExp(pattern, 'u') };
+});
+
+const DISH_TERMS = DISHES.flatMap((dish) => dish.names.map((name) => ({ dish, name: normalizeText(name) })))
+  .sort((left, right) => right.name.length - left.name.length);
 
 const CONFIDENCE_WEIGHT: Record<Confidence, number> = {
   confirmed: 4,
@@ -47,7 +77,7 @@ const ALLERGEN_LABELS: Record<AllergenId, string> = {
   fish: 'poisson',
   peanuts: 'arachides',
   soy: 'soja',
-  milk: 'lait/lactose',
+  milk: 'lait',
   nuts: 'fruits à coque',
   celery: 'céleri',
   mustard: 'moutarde',
@@ -57,14 +87,17 @@ const ALLERGEN_LABELS: Record<AllergenId, string> = {
   molluscs: 'mollusques',
 };
 
-export function analyzeMenuItems(items: MenuItem[], profile: UserProfile): AnalysisResult[] {
-  return items.map((item) => analyzeMenuItem(item, profile));
+export function analyzeMenuItems(items: MenuItem[], profile: UserProfile, restaurant?: RestaurantMemory): AnalysisResult[] {
+  const learned = getLearnedDishes();
+  return items.map((item) => analyzeMenuItem(item, profile, matchDish(item, learned, restaurant)));
 }
 
-export function analyzeMenuForGroup(items: MenuItem[], profiles: UserProfile[]): GroupAnalysisRow[] {
+export function analyzeMenuForGroup(items: MenuItem[], profiles: UserProfile[], restaurant?: RestaurantMemory): GroupAnalysisRow[] {
   const enabledProfiles = profiles.filter((profile) => profile.enabled !== false);
+  const learned = getLearnedDishes();
   return items.map((item) => {
-    const results = enabledProfiles.map((profile) => analyzeMenuItem(item, profile));
+    const match = matchDish(item, learned, restaurant);
+    const results = enabledProfiles.map((profile) => analyzeMenuItem(item, profile, match));
     const stats = buildStatusStats(results);
     return {
       menuItem: item,
@@ -79,22 +112,20 @@ export function analyzeMenuForGroup(items: MenuItem[], profiles: UserProfile[]):
   });
 }
 
-export function analyzeMenuItem(menuItem: MenuItem, profile: UserProfile): AnalysisResult {
-  const matchedDish = matchDish(menuItem);
+export function analyzeMenuItem(menuItem: MenuItem, profile: UserProfile, matchedDish = matchDish(menuItem)): AnalysisResult {
   const reasons: DecisionReason[] = [];
   const ingredientIds = matchedDish.ingredients.map((ingredient) => ingredient.id);
   const tags = new Set<IngredientTag>(matchedDish.ingredients.flatMap((ingredient) => ingredient.tags));
 
-  const textForCustomRules = normalizeText([
-    menuItem.rawName,
-    menuItem.description,
-    matchedDish.ingredients.flatMap((ingredient) => ingredient.names).join(' '),
-  ].filter(Boolean).join(' '));
-
   addAllergenReasons(profile, matchedDish.ingredients, reasons);
   addDietaryReasons(profile, tags, ingredientIds, reasons);
-  addCustomReasons(profile, textForCustomRules, reasons);
+  if (profile.customForbiddenTerms.length || profile.customCautionTerms.length) {
+    // Alternative names in a category (e.g. all vegetables) are not all in the dish.
+    const textForCustomRules = [explicitFoodText(menuItem), ...matchedDish.ingredients.map((ingredient) => ingredient.names[0])].join(' ');
+    addCustomReasons(profile, textForCustomRules, reasons);
+  }
   addSourceAndUnknownReasons(matchedDish, profile, reasons);
+  reasons.sort((a, b) => Number(b.severity === 'danger') - Number(a.severity === 'danger'));
 
   const status = computeStatus(reasons, matchedDish, profile);
   const confidence = computeConfidence(matchedDish, reasons);
@@ -112,39 +143,62 @@ export function analyzeMenuItem(menuItem: MenuItem, profile: UserProfile): Analy
   };
 }
 
-export function matchDish(menuItem: MenuItem): MatchedDish {
-  const searchable = normalizeText(`${menuItem.rawName} ${menuItem.description ?? ''}`);
-  const learnedDish = findLearnedDishForText(searchable);
-  if (learnedDish) {
-    const ingredients = ingredientsFromLearnedDish(learnedDish);
+function explicitFoodText(item: MenuItem): string {
+  return normalizeText([item.rawName, item.description].filter(Boolean).join(' '))
+    .replace(/-/g, ' ')
+    .replace(/\s+/g, ' ')
+    // The translation report adds these prompts even when certification is absent.
+    .replace(/\bcertification (?:halal|casher) a verifier\b/g, ' ')
+    .replace(/\b(?:lait|creme|beurre) (?:de |d )(coco|amandes?|noisettes?|soja|avoine|riz|cacahou?etes?|arachides?|cajou|cacao)\b/g, '$1')
+    .replace(/\b(?:noix de coco|coconut (?:milk|cream|butter))\b/g, 'coco')
+    .replace(/\b(almond|oat|peanut|soy|cashew) (?:milk|cream|butter)\b/g, '$1')
+    .replace(/\bjambon de (poulet|dinde)\b/g, '$1')
+    // Exclude only the explicitly negated term, never a later « traces de … ».
+    .replace(/\b(?:sans|without|sin|senza|ohne|no)\s+(?:de |d )?[a-z]+\b/g, ' ')
+    .replace(/\b(?:non|not) (?:certifie |certified )?(?:halal|casher|kosher)\b/g, ' ')
+    .replace(/\b(?:gluten|dairy|milk|nut|peanut|lactose|egg|alcohol|soy) free\b/g, ' ')
+    .replace(/[.,:;]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+export function matchDish(menuItem: MenuItem, learned = getLearnedDishes(), restaurant?: RestaurantMemory): MatchedDish {
+  const searchable = explicitFoodText(menuItem);
+  const dishName = normalizeText(menuItem.rawName);
+  const matches = learned.filter(entry => normalizeText(entry.name) === dishName
+    || entry.aliases.some(alias => normalizeText(alias) === dishName));
+  const local = restaurant && matches.find(entry => entry.restaurantId === restaurant.id);
+  const legacy = restaurant && matches.find(entry => !entry.restaurantId && entry.restaurantName
+    && normalizeText(entry.restaurantName) === normalizeText(restaurant.name));
+  const learnedDish = local ?? legacy ?? matches.find(entry => !entry.restaurantId && !entry.restaurantName);
+  const glutenFree = /\b(?:sans gluten|gluten[ -]free|sin gluten|senza glutine|ohne gluten)\b/.test(normalizeText(menuItem.rawName + ' ' + (menuItem.description ?? '')));
+  // A « gluten-free pizza » label qualifies the usual dough, not another ingredient or trace warning.
+  const explicitIngredients = glutenFree ? searchable.replace(/\b(?:pizza|pain|bread|pates|pasta|wrap)\b/, ' ') : searchable;
+  const keywordIngredients = INGREDIENT_PATTERNS.filter(({ pattern }) => pattern.test(explicitIngredients)).map(({ ingredient }) => ingredient);
+  if (learnedDish && learnedDish.ingredientIds.length) {
+    // A previous correction must not conceal a new ingredient or an allergen warning.
+    const remembered = ingredientsFromLearnedDish(learnedDish);
+    const ingredients = uniqueById([...remembered, ...keywordIngredients]);
+    const changed = ingredients.length > remembered.length;
     return {
       learnedDish,
       matchedBy: 'learned-db',
-      confidence: learnedDish.confidence,
+      confidence: changed || (!local && restaurant) ? 'estimated' : learnedDish.confidence,
       ingredients,
       missingTerms: getMissingTerms(searchable, ingredients),
       sourceNotes: [
-        `Correction utilisateur apprise le ${new Date(learnedDish.updatedAt).toLocaleDateString('fr-FR')}.`,
+        'Correction mémorisée le ' + new Date(learnedDish.updatedAt).toLocaleDateString('fr-FR') + '.',
+        !local && restaurant ? 'Cette correction ne précise pas l’adresse. Confirme les ingrédients sur place.' : undefined,
+        changed ? 'La carte mentionne des ingrédients supplémentaires. Vérifie la recette actuelle.' : undefined,
         learnedDish.notes,
       ].filter(Boolean) as string[],
     };
   }
 
-  const exactDish = DISHES.find((dish) => dish.names.some((name) => searchable === normalizeText(name)));
-  const includedDish = exactDish ?? DISHES.find((dish) => dish.names.some((name) => {
-    const normalizedName = normalizeText(name);
-    return searchable.includes(normalizedName) || (searchable.length > 4 && normalizedName.includes(searchable));
-  }));
-
-  const keywordIngredients = INGREDIENTS.filter((ingredient) =>
-    ingredient.names.some((name) => {
-      const normalizedName = normalizeText(name);
-      return normalizedName.length > 2 && hasTerm(searchable, normalizedName);
-    })
-  );
-
+  const includedDish = DISH_TERMS.find(({ name }) => ` ${searchable} `.includes(` ${name} `))?.dish;
   if (includedDish) {
     const seededIngredients = includedDish.ingredients
+      .filter((id) => !glutenFree || id !== 'gluten_ble')
       .map((id) => INGREDIENT_BY_ID.get(id))
       .filter((ingredient): ingredient is Ingredient => Boolean(ingredient));
 
@@ -152,10 +206,13 @@ export function matchDish(menuItem: MenuItem): MatchedDish {
     return {
       dish: includedDish,
       matchedBy: 'dish-db',
-      confidence: includedDish.confidence,
+      confidence: glutenFree ? 'estimated' : includedDish.confidence,
       ingredients: allIngredients,
-      missingTerms: getMissingTerms(searchable, allIngredients),
-      sourceNotes: includedDish.notes ? [includedDish.notes] : [],
+      missingTerms: getMissingTerms(searchable, allIngredients, includedDish.names),
+      sourceNotes: [
+        ...(includedDish.notes ? [includedDish.notes] : []),
+        ...(glutenFree ? ['Mention sans gluten à confirmer avec la cuisine, y compris pour la préparation.'] : []),
+      ],
     };
   }
 
@@ -235,7 +292,7 @@ function addDietaryReasons(profile: UserProfile, tags: Set<IngredientTag>, ingre
   }
 
   if (profile.rules.includes('pescetarian')) {
-    if (hasAny(['meat', 'pork', 'beef', 'poultry', 'lamb']) && !onlySeafood(tags)) {
+    if (hasAny(['meat', 'pork', 'beef', 'poultry', 'lamb'])) {
       add('danger', 'pescetarian', 'Profil pescétarien : viande terrestre détectée/probable.');
     }
   }
@@ -293,8 +350,11 @@ function addDietaryReasons(profile: UserProfile, tags: Set<IngredientTag>, ingre
     }
   }
 
-  if (profile.rules.includes('hindu_no_beef') && has('beef')) {
-    add('danger', 'hindu_no_beef', 'Règle hindoue personnalisée : bœuf/veau détecté ou probable.');
+  if (profile.rules.includes('hindu_no_beef')) {
+    if (has('beef')) add('danger', 'hindu_no_beef', 'Règle hindoue personnalisée : bœuf/veau détecté ou probable.');
+    else if (hasAny(['broth_meat_risk', 'animal_fat', 'gelatin'])) {
+      add('caution', 'hindu_no_beef', 'Vérifie si le bouillon, la graisse ou la gélatine sont d’origine bovine.');
+    }
   }
 
   if (profile.rules.includes('low_lactose') && hasAny(['milk', 'dairy', 'lactose', 'cheese'])) {
@@ -345,12 +405,24 @@ function addSourceAndUnknownReasons(matchedDish: MatchedDish, profile: UserProfi
     return;
   }
 
+  if (profile.allergens.length > 0 && !reasons.some((reason) => reason.severity === 'danger')) {
+    reasons.push({
+      severity: 'caution',
+      rule: 'source',
+      message: 'Aucun allergène déclaré repéré. Confirme les ingrédients et la contamination croisée avec le restaurant.',
+    });
+  }
+
   if (matchedDish.confidence === 'estimated') {
     reasons.push({
       severity: 'caution',
       rule: 'source',
       message: 'Composition estimée depuis la base locale : demander confirmation si le risque est important.',
     });
+  }
+
+  if (profile.strictness === 'strict' && matchedDish.confidence === 'probable' && !reasons.length) {
+    reasons.push({ severity: 'caution', rule: 'source', message: 'Recette probable. En mode strict, vérifie les ingrédients avant de commander.' });
   }
 
   if ((profile.allergens.length > 0 || profile.strictness === 'strict') && matchedDish.missingTerms.length > 0) {
@@ -363,8 +435,8 @@ function addSourceAndUnknownReasons(matchedDish: MatchedDish, profile: UserProfi
 }
 
 function computeStatus(reasons: DecisionReason[], matchedDish: MatchedDish, profile: UserProfile): DecisionStatus {
-  if (matchedDish.matchedBy === 'none') return 'unknown';
   if (reasons.some((reason) => reason.severity === 'danger')) return 'blocked';
+  if (matchedDish.matchedBy === 'none' || matchedDish.confidence === 'unknown') return 'unknown';
   if (reasons.some((reason) => reason.severity === 'caution')) return 'caution';
   if (profile.strictness === 'strict' && matchedDish.confidence !== 'confirmed') return 'caution';
   return 'safe';
@@ -372,8 +444,7 @@ function computeStatus(reasons: DecisionReason[], matchedDish: MatchedDish, prof
 
 function computeConfidence(matchedDish: MatchedDish, reasons: DecisionReason[]): Confidence {
   if (matchedDish.matchedBy === 'none') return 'unknown';
-  if (matchedDish.confidence === 'confirmed') return 'confirmed';
-  if (reasons.some((reason) => reason.rule === 'unknown')) return 'estimated';
+  if (matchedDish.confidence !== 'unknown' && reasons.some((reason) => reason.rule === 'unknown')) return 'estimated';
   return matchedDish.confidence;
 }
 
@@ -395,7 +466,12 @@ function buildServerQuestions(matchedDish: MatchedDish, profile: UserProfile, st
   const tags = new Set<IngredientTag>(matchedDish.ingredients.flatMap((ingredient) => ingredient.tags));
   const questions: string[] = [];
 
-  if (status === 'unknown') {
+  if (profile.allergens.length) {
+    const allergens = profile.allergens.map((id) => ALLERGEN_LABELS[id]).join(', ');
+    questions.push(`La recette ou les sauces peuvent-elles contenir ces allergènes, même à l’état de traces : ${allergens} ?`);
+    questions.push('Comment évitez-vous la contamination croisée sur les surfaces, dans la friteuse et avec les ustensiles ?');
+  }
+  if (status === 'unknown' || (status === 'caution' && matchedDish.confidence === 'probable')) {
     questions.push('Quels sont les ingrédients exacts de ce plat ?');
   }
   if (matchedDish.confidence === 'estimated' || tags.has('hidden_sauce_risk')) {
@@ -412,7 +488,7 @@ function buildServerQuestions(matchedDish: MatchedDish, profile: UserProfile, st
       questions.push('La recette contient-elle du vin, de la bière, un alcool flambé, du mirin ou une sauce alcoolisée ?');
     }
   }
-  if (profile.rules.includes('low_lactose') || profile.intolerances.includes('milk') || profile.allergens.includes('milk')) {
+  if (!profile.allergens.includes('milk') && (profile.rules.includes('low_lactose') || profile.intolerances.includes('milk'))) {
     if (tags.has('milk') || tags.has('dairy') || tags.has('cheese')) {
       questions.push('Peut-on retirer le fromage, la crème, le beurre ou la sauce lactée ?');
     }
@@ -422,28 +498,26 @@ function buildServerQuestions(matchedDish: MatchedDish, profile: UserProfile, st
       questions.push('Y a-t-il du blé/farine/panure ou une friture partagée avec produits panés ?');
     }
   }
+  if (profile.rules.includes('hindu_no_beef') && (tags.has('broth_meat_risk') || tags.has('animal_fat') || tags.has('gelatin'))) {
+    questions.push('Le bouillon, la graisse ou la gélatine sont-ils d’origine bovine ?');
+  }
   if (profile.rules.includes('vegetarian') || profile.rules.includes('vegan')) {
     if (tags.has('rennet_risk')) questions.push('Le fromage utilise-t-il de la présure animale ?');
     if (tags.has('broth_meat_risk')) questions.push('La sauce ou le bouillon est-il végétal ou à base de viande ?');
   }
 
-  for (const allergen of profile.allergens) {
-    if (tags.has(allergen)) {
-      questions.push(`Pouvez-vous confirmer l’absence de ${ALLERGEN_LABELS[allergen]} et de contamination croisée ?`);
-    }
-  }
-
-  return unique(questions).slice(0, 8);
+  return unique(questions);
 }
 
-function getMissingTerms(searchable: string, ingredients: Ingredient[]): string[] {
-  const knownNames = ingredients.flatMap((ingredient) => ingredient.names.map(normalizeText));
+function getMissingTerms(searchable: string, ingredients: Ingredient[], dishNames: string[] = []): string[] {
+  const names = ingredients.flatMap((ingredient) => Array.from(INGREDIENT_TERMS.get(ingredient) ?? []));
+  const knownWords = new Set([...names, ...dishNames.map(normalizeText)].flatMap((name) => name.split(' ')));
   const noise = new Set(['avec', 'sans', 'menu', 'plat', 'prix', 'maison', 'sauce', 'supplement', 'fromage']);
   const tokens = searchable
     .split(' ')
     .filter((token) => token.length > 4)
     .filter((token) => !noise.has(token))
-    .filter((token) => !knownNames.some((known) => known.includes(token) || token.includes(known)))
+    .filter((token) => !knownWords.has(token) && !knownWords.has(token.replace(/s$/, '')))
     .filter((token) => !/\d|euro|euros/.test(token));
 
   return unique(tokens).slice(0, 8);
@@ -455,26 +529,16 @@ function uniqueById(ingredients: Ingredient[]): Ingredient[] {
   return Array.from(map.values());
 }
 
-function onlySeafood(tags: Set<IngredientTag>): boolean {
-  const terrestrialTags = ['pork', 'beef', 'poultry', 'lamb'] as IngredientTag[];
-  return !terrestrialTags.some((tag) => tags.has(tag));
-}
-
-function hasTerm(text: string, term: string): boolean {
-  if (term.includes(' ')) return text.includes(term);
-  return new RegExp(`(^|\\s|-)${escapeRegex(term)}($|\\s|-)`).test(text);
-}
-
 function escapeRegex(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
 function computeAggregateStatus(results: AnalysisResult[]): DecisionStatus {
   if (results.length === 0) return 'unknown';
-  if (results.every((result) => result.status === 'blocked')) return 'blocked';
-  if (results.some((result) => result.status === 'safe')) return 'safe';
+  if (results.some((result) => result.status === 'blocked')) return 'blocked';
+  if (results.some((result) => result.status === 'unknown')) return 'unknown';
   if (results.some((result) => result.status === 'caution')) return 'caution';
-  return 'unknown';
+  return 'safe';
 }
 
 function buildStatusStats(results: AnalysisResult[]) {

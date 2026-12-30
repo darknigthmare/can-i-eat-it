@@ -1,6 +1,7 @@
 import { INGREDIENTS } from '../data/ingredients';
 import type { Ingredient, LearnedDish, MenuItem } from '../types';
 import { normalizeText, unique } from './text';
+import { loadLocalList, saveLocalList } from './storage';
 
 const LEARNED_DISHES_KEY = 'can-i-eat-it:learned-dishes:v3';
 const INGREDIENT_BY_ID = new Map(INGREDIENTS.map((ingredient) => [ingredient.id, ingredient]));
@@ -23,41 +24,25 @@ const INGREDIENT_SHORTCUTS: Record<string, string> = {
   œuf: 'oeuf',
 };
 
-function getLocalStorage(): Storage | null {
-  return typeof localStorage === 'undefined' ? null : localStorage;
-}
-
 function makeId(): string {
   if (typeof crypto !== 'undefined' && 'randomUUID' in crypto) return crypto.randomUUID();
   return `learned-${Date.now()}-${Math.random().toString(16).slice(2)}`;
 }
 
 export function getLearnedDishes(): LearnedDish[] {
-  const storage = getLocalStorage();
-  if (!storage) return [];
-
-  const raw = storage.getItem(LEARNED_DISHES_KEY);
-  if (!raw) return [];
-
-  try {
-    const parsed = JSON.parse(raw) as LearnedDish[];
-    if (!Array.isArray(parsed)) return [];
-    return parsed
-      .map(migrateLearnedDish)
-      .filter((dish): dish is LearnedDish => Boolean(dish));
-  } catch {
-    return [];
-  }
+  return loadLocalList(LEARNED_DISHES_KEY, migrateLearnedDish);
 }
 
 export function saveLearnedDishes(dishes: LearnedDish[]): void {
-  const storage = getLocalStorage();
-  if (!storage) return;
   const clean = dishes
     .map(migrateLearnedDish)
     .filter((dish): dish is LearnedDish => Boolean(dish))
     .sort((a, b) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime());
-  storage.setItem(LEARNED_DISHES_KEY, JSON.stringify(clean.slice(0, 600)));
+  saveLocalList(LEARNED_DISHES_KEY, clean.slice(0, 600));
+}
+
+function correctionKey(dish: Pick<LearnedDish, 'normalizedName' | 'restaurantId' | 'restaurantName'>) {
+  return JSON.stringify([dish.normalizedName, dish.restaurantId || '', dish.restaurantId ? '' : normalizeText(dish.restaurantName ?? '')]);
 }
 
 export function importLearnedDishes(dishes: LearnedDish[]): LearnedDish[] {
@@ -65,9 +50,11 @@ export function importLearnedDishes(dishes: LearnedDish[]): LearnedDish[] {
   for (const dish of [...getLearnedDishes(), ...dishes]) {
     const migrated = migrateLearnedDish(dish);
     if (!migrated) continue;
-    const current = byName.get(migrated.normalizedName);
+    const key = correctionKey(migrated);
+    const current = byName.get(key);
+    if (current?.source === 'manual-correction' && migrated.source === 'import') continue;
     if (!current || new Date(migrated.updatedAt).getTime() >= new Date(current.updatedAt).getTime()) {
-      byName.set(migrated.normalizedName, migrated);
+      byName.set(key, migrated);
     }
   }
   const merged = Array.from(byName.values());
@@ -80,11 +67,13 @@ export function upsertLearnedDish(input: {
   ingredientIds: string[];
   aliases?: string[];
   restaurantName?: string;
+  restaurantId?: string;
   notes?: string;
   source?: LearnedDish['source'];
 }): LearnedDish {
   const normalizedName = normalizeText(input.menuItem.rawName);
-  const existing = getLearnedDishes().find((dish) => dish.normalizedName === normalizedName);
+  const key = correctionKey({ ...input, normalizedName });
+  const existing = getLearnedDishes().find((dish) => correctionKey(dish) === key);
   const now = new Date().toISOString();
   const ingredientIds = unique(input.ingredientIds).filter((id) => INGREDIENT_BY_ID.has(id));
 
@@ -93,7 +82,8 @@ export function upsertLearnedDish(input: {
     name: input.menuItem.rawName.trim(),
     normalizedName,
     aliases: unique([...(existing?.aliases ?? []), ...(input.aliases ?? []), input.menuItem.normalizedName].filter(Boolean)),
-    restaurantName: input.restaurantName || existing?.restaurantName,
+    restaurantName: input.restaurantName,
+    restaurantId: input.restaurantId,
     ingredientIds,
     confidence: 'confirmed',
     notes: input.notes ?? existing?.notes,
@@ -102,7 +92,7 @@ export function upsertLearnedDish(input: {
     useCount: (existing?.useCount ?? 0) + 1,
   };
 
-  const next = [dish, ...getLearnedDishes().filter((item) => item.id !== dish.id && item.normalizedName !== dish.normalizedName)];
+  const next = [dish, ...getLearnedDishes().filter((item) => item.id !== dish.id && correctionKey(item) !== key)];
   saveLearnedDishes(next);
   return dish;
 }
@@ -253,6 +243,8 @@ function findIngredientByTerm(term: string): Ingredient | undefined {
 
 function migrateLearnedDish(value: Partial<LearnedDish> | null | undefined): LearnedDish | null {
   if (!value?.name && !value?.normalizedName) return null;
+  if ([value.name, value.normalizedName, value.id, value.restaurantId, value.restaurantName, value.notes]
+    .some((field) => field !== undefined && field !== null && typeof field !== 'string')) return null;
   const normalizedName = value.normalizedName || normalizeText(value.name ?? '');
   if (!normalizedName) return null;
 
@@ -260,8 +252,9 @@ function migrateLearnedDish(value: Partial<LearnedDish> | null | undefined): Lea
     id: value.id || makeId(),
     name: value.name || normalizedName,
     normalizedName,
-    aliases: Array.isArray(value.aliases) ? value.aliases : [],
+    aliases: Array.isArray(value.aliases) ? value.aliases.filter((alias) => typeof alias === 'string') : [],
     restaurantName: value.restaurantName,
+    restaurantId: value.restaurantId || undefined,
     ingredientIds: Array.isArray(value.ingredientIds) ? unique(value.ingredientIds).filter((id) => INGREDIENT_BY_ID.has(id)) : [],
     confidence: value.confidence || 'confirmed',
     notes: value.notes,

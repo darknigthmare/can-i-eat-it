@@ -11,15 +11,10 @@ import type {
 } from '../types';
 import { analyzeMenuForGroup, analyzeMenuItems } from './compatibility';
 import { parseMenuText } from './menuParser';
+import { rankGroupRows, rankSingleResults } from './recommendations';
 import { normalizeText, unique } from './text';
 
 const INGREDIENT_LABEL_BY_ID = new Map(INGREDIENTS.map((ingredient) => [ingredient.id, ingredient.names[0]]));
-const STATUS_RANK: Record<DecisionStatus, number> = {
-  safe: 0,
-  caution: 1,
-  unknown: 2,
-  blocked: 3,
-};
 
 export type RestaurantSortMode = 'smart' | 'recent' | 'safe' | 'name';
 
@@ -101,7 +96,7 @@ export function searchRestaurantInsights(options: RestaurantSearchOptions): Rest
 
 export function buildRestaurantInsight(restaurant: RestaurantMemory, options: Omit<RestaurantSearchOptions, 'query' | 'city' | 'onlyFavorites' | 'sortBy' | 'localRestaurants' | 'maxResults'>): RestaurantInsight {
   const knownDishes = buildKnownRestaurantDishes(restaurant, options.learnedDishes, options.publicDb, options.queuedContributions ?? []);
-  const compatibility = buildRestaurantCompatibilitySummary(knownDishes, options.mode, options.activeProfile, options.enabledProfiles);
+  const compatibility = buildRestaurantCompatibilitySummary(knownDishes, options.mode, options.activeProfile, options.enabledProfiles, restaurant);
   const trustedDishCount = knownDishes.filter((dish) => dish.trustScore >= 70).length;
   const localDishCount = knownDishes.filter((dish) => dish.source === 'learned').length;
   const publicDishCount = knownDishes.filter((dish) => dish.source === 'public-db').length;
@@ -139,7 +134,7 @@ export function buildKnownRestaurantDishes(
   queuedContributions: PublicDishContribution[] = [],
 ): KnownRestaurantDish[] {
   const fromLearned: KnownRestaurantDish[] = learnedDishes
-    .filter((dish) => dish.restaurantName && sameRestaurantLabel(dish.restaurantName, restaurant.name))
+    .filter((dish) => dish.restaurantId ? dish.restaurantId === restaurant.id : dish.restaurantName && sameRestaurantLabel(dish.restaurantName, restaurant.name))
     .map((dish) => ({
       name: dish.name,
       normalizedName: dish.normalizedName,
@@ -185,8 +180,8 @@ export function buildKnownMenuText(dishes: KnownRestaurantDish[], title = 'Menu 
   const lines = [title];
   for (const dish of dishes) {
     const ingredients = dish.ingredientIds.map((id) => INGREDIENT_LABEL_BY_ID.get(id) ?? id).join(', ');
-    const source = dish.source === 'learned' ? 'mémoire locale' : dish.source === 'public-db' ? 'base publique' : 'file locale';
-    lines.push(`${dish.name} - ${ingredients} (${source}, confiance ${dish.trustScore}/100)`);
+    const source = dish.source === 'learned' ? 'ta correction' : dish.source === 'public-db' ? 'carte partagée' : 'en attente de partage';
+    lines.push(`${dish.name} - ${ingredients} (${source})`);
   }
   return lines.join('\n');
 }
@@ -196,6 +191,7 @@ export function buildRestaurantCompatibilitySummary(
   mode: 'single' | 'group',
   activeProfile: UserProfile,
   enabledProfiles: UserProfile[],
+  restaurant?: RestaurantMemory,
 ): RestaurantCompatibilitySummary {
   if (knownDishes.length === 0) {
     return emptyRestaurantCompatibility(mode);
@@ -203,26 +199,24 @@ export function buildRestaurantCompatibilitySummary(
 
   const menuText = buildKnownMenuText(knownDishes);
   const items = parseMenuText(menuText);
-  const results = analyzeMenuItems(items, activeProfile);
-  const groupRows = analyzeMenuForGroup(items, enabledProfiles);
-  const activeRows = mode === 'group' ? groupRows : [];
+  const results = analyzeMenuItems(items, activeProfile, restaurant);
+  const groupRows = analyzeMenuForGroup(items, enabledProfiles, restaurant);
   const stats = mode === 'group' ? countGroupStatus(groupRows) : countStatus(results);
   const total = mode === 'group' ? groupRows.length : results.length;
+  const groupScore = (row: GroupAnalysisRow) => row.results.length ? Math.min(...row.results.map((result) => result.score)) : 0;
   const averageScore = mode === 'group'
-    ? Math.round(groupRows.reduce((sum, row) => sum + row.safeCount * 100 - row.blockedCount * 45 - row.unknownCount * 20 + row.cautionCount * 10, 0) / Math.max(1, groupRows.length))
+    ? Math.round(groupRows.reduce((sum, row) => sum + groupScore(row), 0) / Math.max(1, groupRows.length))
     : Math.round(results.reduce((sum, item) => sum + item.score, 0) / Math.max(1, results.length));
   const bestDishes = mode === 'group'
-    ? [...groupRows]
-      .sort((a, b) => b.safeCount - a.safeCount || a.blockedCount - b.blockedCount || a.menuItem.rawName.localeCompare(b.menuItem.rawName, 'fr'))
+    ? rankGroupRows(groupRows.filter((row) => row.blockedCount === 0 && row.aggregateStatus !== 'blocked'))
       .slice(0, 6)
       .map((row) => ({
         name: row.menuItem.rawName,
         status: row.aggregateStatus,
-        score: row.safeCount * 100 - row.blockedCount * 45 - row.unknownCount * 20 + row.cautionCount * 10,
-        subtitle: `${row.safeCount}/${row.results.length} profil(s) OK · ${row.cautionCount} à vérifier`,
+        score: groupScore(row),
+        subtitle: `Sans conflit détecté pour ${row.safeCount} sur ${row.results.length}`,
       }))
-    : [...results]
-      .sort((a, b) => STATUS_RANK[a.status] - STATUS_RANK[b.status] || b.score - a.score)
+    : rankSingleResults(results.filter((result) => result.status !== 'blocked'))
       .slice(0, 6)
       .map((result) => ({
         name: result.menuItem.rawName,
@@ -232,7 +226,7 @@ export function buildRestaurantCompatibilitySummary(
       }));
 
   const questions = mode === 'group'
-    ? unique(activeRows.flatMap((row) => row.results.flatMap((result) => result.askServerQuestions))).slice(0, 12)
+    ? unique(groupRows.flatMap((row) => row.results.flatMap((result) => result.askServerQuestions))).slice(0, 12)
     : unique(results.flatMap((result) => result.askServerQuestions)).slice(0, 12);
 
   return {
@@ -266,7 +260,7 @@ export function toggleRestaurantFavorite(restaurant: RestaurantMemory): Restaura
   };
 }
 
-function buildRestaurantCandidates(
+export function buildRestaurantCandidates(
   localRestaurants: RestaurantMemory[],
   publicDb?: PublicDatabaseExport | null,
   queuedContributions: PublicDishContribution[] = [],
@@ -285,7 +279,7 @@ function buildRestaurantCandidates(
       normalizedName: restaurant.normalizedName || normalizeText(restaurant.name),
       city: restaurant.city,
       address: restaurant.address,
-      notes: `${restaurant.dishCount} plat(s) dans la base publique.`,
+      notes: `${restaurant.dishCount} plat${restaurant.dishCount > 1 ? 's' : ''} sur la carte partagée.`,
       updatedAt: restaurant.updatedAt,
       favorite: false,
       visitCount: 0,
@@ -302,7 +296,7 @@ function buildRestaurantCandidates(
       normalizedName: normalizeText(item.restaurantName),
       city: item.restaurantCity,
       address: item.restaurantAddress,
-      notes: 'Restaurant issu de la file locale de contribution.',
+      notes: 'Adresse en attente de partage.',
       updatedAt: item.updatedAt,
       favorite: false,
       visitCount: 0,
@@ -328,7 +322,7 @@ function sameRestaurantLabel(left: string, right: string): boolean {
   const a = normalizeText(left);
   const b = normalizeText(right);
   if (!a || !b) return false;
-  return a === b || a.includes(b) || b.includes(a);
+  return a === b;
 }
 
 function restaurantSearchText(restaurant: RestaurantMemory, knownDishes: KnownRestaurantDish[]): string {
@@ -380,11 +374,11 @@ function buildRestaurantReasons(
 ): string[] {
   const reasons: string[] = [];
   if (restaurant.favorite) reasons.push('favori');
-  if (restaurant.visitCount) reasons.push(`${restaurant.visitCount} visite(s)`);
-  if (knownDishes.length) reasons.push(`${knownDishes.length} plat(s) connu(s)`);
-  if (trustedDishCount) reasons.push(`${trustedDishCount} source(s) fiable(s)`);
-  if (compatibility.total) reasons.push(`${compatibility.safe} compatible(s) sur ${compatibility.total}`);
-  return reasons.length ? reasons : ['fiche restaurant vide à compléter'];
+  if (restaurant.visitCount) reasons.push(`${restaurant.visitCount} visite${restaurant.visitCount > 1 ? 's' : ''}`);
+  if (knownDishes.length) reasons.push(`${knownDishes.length} plat${knownDishes.length > 1 ? 's connus' : ' connu'}`);
+  if (trustedDishCount) reasons.push(`${trustedDishCount} source${trustedDishCount > 1 ? 's fiables' : ' fiable'}`);
+  if (compatibility.total) reasons.push(`${compatibility.safe} sur ${compatibility.total} sans conflit détecté`);
+  return reasons.length ? reasons : ['adresse à compléter'];
 }
 
 function recencyBoost(date?: string): number {
